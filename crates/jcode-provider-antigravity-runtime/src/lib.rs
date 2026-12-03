@@ -112,6 +112,13 @@ pub struct AntigravityProvider {
     /// `-high`, `-xhigh`), while `swarm` retains the sentinel in UI/session
     /// state and routes requests to the configured swarm root effort sibling.
     swarm_mode: Arc<RwLock<bool>>,
+    /// Stable per-conversation session id sent as the Code Assist request
+    /// `session_id` so the backend can bind prompts to one routing/cache
+    /// shard. Without it every request lands on an arbitrary backend, which
+    /// loses the implicit prompt cache (~5% of calls read zero cached
+    /// tokens). Bound from `set_session_id` (the agent's jcode session id)
+    /// and reported back via `StreamEvent::SessionId` so callers persist it.
+    session_id: Arc<RwLock<String>>,
 }
 
 impl Clone for AntigravityProvider {
@@ -123,6 +130,7 @@ impl Clone for AntigravityProvider {
             backend_default_model: self.backend_default_model.clone(),
             catalog_meta: self.catalog_meta.clone(),
             swarm_mode: self.swarm_mode.clone(),
+            session_id: self.session_id.clone(),
         }
     }
 }
@@ -179,6 +187,7 @@ impl AntigravityProvider {
             backend_default_model: Arc::new(RwLock::new(None)),
             catalog_meta: Arc::new(RwLock::new(None)),
             swarm_mode: Arc::new(RwLock::new(false)),
+            session_id: Arc::new(RwLock::new(Uuid::new_v4().to_string())),
         };
         provider.seed_cached_catalog();
         provider
@@ -193,6 +202,7 @@ impl AntigravityProvider {
             backend_default_model: Arc::new(RwLock::new(None)),
             catalog_meta: Arc::new(RwLock::new(None)),
             swarm_mode: Arc::new(RwLock::new(false)),
+            session_id: Arc::new(RwLock::new(Uuid::new_v4().to_string())),
         }
     }
 
@@ -545,6 +555,16 @@ impl AntigravityProvider {
         thinking_mode: GeminiThinkingRequestMode,
     ) -> Result<reqwest::Response> {
         let mut tokens = antigravity_auth::load_or_refresh_tokens().await?;
+        let session_id = resume_session_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                self.session_id
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone()
+            });
         let project = match tokens
             .project_id
             .as_deref()
@@ -610,9 +630,7 @@ impl AntigravityProvider {
                     })
                 },
                 generation_config,
-                session_id: resume_session_id
-                    .filter(|value| !value.trim().is_empty())
-                    .map(str::to_string),
+                session_id: Some(session_id),
             },
         };
 
@@ -919,6 +937,20 @@ impl Provider for AntigravityProvider {
                 }))
                 .await;
             let _ = tx
+                .send(Ok(StreamEvent::SessionId(
+                    resume_session_id
+                        .clone()
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            provider
+                                .session_id
+                                .read()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .clone()
+                        }),
+                )))
+                .await;
+            let _ = tx
                 .send(Ok(StreamEvent::ConnectionPhase {
                     phase: ConnectionPhase::WaitingForResponse,
                 }))
@@ -1126,6 +1158,20 @@ impl Provider for AntigravityProvider {
 
     fn name(&self) -> &'static str {
         "antigravity"
+    }
+
+    fn set_session_id(&self, session_id: &str) {
+        // The agent binds each turn to its stable jcode session id before the
+        // request. Mirror the Gemini runtime: adopt it verbatim so every turn
+        // of one conversation reaches the same backend cache shard.
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        *self
+            .session_id
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = trimmed.to_string();
     }
 
     fn model(&self) -> String {
@@ -1414,6 +1460,9 @@ impl Provider for AntigravityProvider {
             backend_default_model: self.backend_default_model.clone(),
             catalog_meta: self.catalog_meta.clone(),
             swarm_mode: Arc::new(RwLock::new(self.is_swarm_mode())),
+            // A fork serves the same conversation (memory/sidecar calls), so it
+            // must reach the same backend cache shard as the parent.
+            session_id: self.session_id.clone(),
         })
     }
 }

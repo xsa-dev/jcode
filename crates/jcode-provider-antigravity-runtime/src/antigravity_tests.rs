@@ -1041,7 +1041,46 @@ fn resolve_model_for_request_default_prefers_gemini_4_neon_low_when_advertised()
     );
 }
 
-#[test]
+/// The provider must adopt the agent-bound session id, emit it back via
+/// `StreamEvent::SessionId` (so callers persist the resume handle), and fall
+/// back to its own stable id when no explicit resume handle is supplied.
+#[tokio::test]
+async fn session_id_binds_from_set_session_id_and_falls_back_to_stable_id() {
+    let _env = TestEnvGuard::acquire();
+    jcode_base::env::set_var(
+        jcode_provider_antigravity::ENDPOINT_ENV,
+        "http://127.0.0.1:1",
+    );
+    let provider = AntigravityProvider::empty_for_tests();
+
+    // A fresh provider always has a non-empty stable session id.
+    let stable = provider.session_id.read().unwrap().clone();
+    assert!(!stable.is_empty());
+
+    // The agent's set_session_id binding replaces it verbatim.
+    provider.set_session_id("ses_test_affinity");
+    assert_eq!(provider.session_id.read().unwrap().as_str(), "ses_test_affinity");
+
+    // Empty/whitespace bindings are ignored rather than clearing the id.
+    provider.set_session_id("   ");
+    assert_eq!(provider.session_id.read().unwrap().as_str(), "ses_test_affinity");
+
+    // complete() emits the bound id as SessionId before the turn streams.
+    let mut stream = provider.complete(&[], &[], "hi", None).await.unwrap();
+    let mut session_event = None;
+    while let Some(event) = stream.next().await {
+        match event.unwrap() {
+            StreamEvent::SessionId(id) => {
+                session_event = Some(id);
+                break;
+            }
+            StreamEvent::ConnectionType { .. } | StreamEvent::ConnectionPhase { .. } => {}
+            _ => break,
+        }
+    }
+    assert_eq!(session_event.as_deref(), Some("ses_test_affinity"));
+}
+
 fn antigravity_reasoning_effort_switches_sibling_models_and_supports_swarm() {
     let provider = AntigravityProvider::new();
     *provider.fetched_catalog.write().unwrap() = vec![
@@ -1188,6 +1227,10 @@ fn antigravity_streams_gemini_thoughts_live_over_sse() {
                 serde_json::json!(true),
                 "Antigravity request must enable includeThoughts: {req_json}"
             );
+            let session_id = req_json["request"]["session_id"]
+                .as_str()
+                .expect("Antigravity request must always carry a session_id");
+            assert!(!session_id.is_empty());
 
             let stream = reader.get_mut();
             stream
