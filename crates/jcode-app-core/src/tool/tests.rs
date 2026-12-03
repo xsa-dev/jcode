@@ -82,11 +82,16 @@ async fn register_empty_mcp_tools(registry: &Registry, working_dir: &std::path::
 }
 
 #[tokio::test]
-async fn antigravity_is_not_a_model_callable_tool() {
+async fn antigravity_acp_tool_is_registered() {
     let skills = Arc::new(RwLock::new(SkillRegistry::default()));
     let tools = Registry::base_tools(&skills);
-    assert!(!tools.contains_key("antigravity"));
-    assert!(!load_tools::is_rarely_used("antigravity"));
+    let tool = tools.get("antigravity").expect("ACP delegation tool");
+    assert!(tool.description().contains("agy acp"));
+    assert!(load_tools::is_rarely_used(tool.name()));
+    assert_eq!(
+        tool.parameters_schema()["required"],
+        serde_json::json!(["prompt"])
+    );
 }
 
 #[tokio::test]

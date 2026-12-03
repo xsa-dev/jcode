@@ -160,8 +160,11 @@ pub fn source_provider_labels(source: ExternalAuthSource) -> Vec<&'static str> {
     {
         labels.push("Gemini");
     }
-    // Antigravity authentication belongs exclusively to the official agy CLI.
-    // Existing imported tokens are left untouched but are not offered as logins.
+    if source_contains_oauth_provider(source, &["google-antigravity", "antigravity"])
+        .unwrap_or(false)
+    {
+        labels.push("Antigravity");
+    }
     if source_contains_oauth_provider(source, &["github-copilot", "copilot"]).unwrap_or(false) {
         labels.push("GitHub Copilot");
     }
@@ -344,6 +347,8 @@ fn source_has_supported_auth(source: ExternalAuthSource) -> bool {
                 "google-gemini-cli",
                 "gemini-cli",
                 "gemini",
+                "google-antigravity",
+                "antigravity",
                 "github-copilot",
                 "copilot",
             ],
