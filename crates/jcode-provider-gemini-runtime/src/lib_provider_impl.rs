@@ -264,6 +264,7 @@ impl Provider for GeminiProvider {
                         &system,
                         resume_session_id.as_deref(),
                         thinking_mode,
+                        SignaturePolicy::ReplayCarriedForward,
                     )
                     .await
                 {
@@ -289,7 +290,7 @@ impl Provider for GeminiProvider {
                         // ships a new keyword. Learn the rejected construct
                         // from the error, persist it, and retry this turn
                         // without it. See `jcode-schema-dialect`.
-                        match provider
+                        let recovered = match provider
                             .retry_after_schema_rejection(
                                 &err_str,
                                 &state,
@@ -302,13 +303,30 @@ impl Provider for GeminiProvider {
                             )
                             .await
                         {
-                            Some(Ok(pair)) => break pair,
-                            Some(Err(retry_err)) => {
-                                let _ = tx.send(Err(retry_err)).await;
-                                return;
+                            Some(result) => result,
+                            None if is_missing_thought_signature_error(&err_str) => {
+                                jcode_base::logging::warn(
+                                    "Gemini rejected function-call history; retrying with tool calls downgraded to text",
+                                );
+                                provider
+                                    .stream_generate_content(
+                                        &state,
+                                        &model,
+                                        &messages,
+                                        &tools,
+                                        &system,
+                                        resume_session_id.as_deref(),
+                                        thinking_mode,
+                                        SignaturePolicy::DowngradeToolCallsToText,
+                                    )
+                                    .await
                             }
-                            None => {
-                                let _ = tx.send(Err(err)).await;
+                            None => Err(err),
+                        };
+                        match recovered {
+                            Ok(pair) => break pair,
+                            Err(final_err) => {
+                                let _ = tx.send(Err(final_err)).await;
                                 return;
                             }
                         }

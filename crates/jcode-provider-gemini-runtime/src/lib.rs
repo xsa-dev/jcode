@@ -25,13 +25,14 @@ pub use jcode_provider_gemini::{
     GeminiThinkingConfig, GeminiThinkingRequestMode, GeminiTool, GeminiToolConfig,
     GeminiUsageMetadata, GeminiUserTier, IneligibleTier, InlineData, LoadCodeAssistRequest,
     LoadCodeAssistResponse, LongRunningOperationResponse, OnboardUserRequest, OnboardUserResponse,
-    ProjectRef, USER_TIER_FREE, VertexGenerateContentRequest, VertexGenerateContentResponse,
-    build_contents, build_generation_config_for_thoughts,
-    build_generation_config_for_thoughts_with_mode, build_system_instruction_with_tool_guard,
-    build_tools, choose_onboard_tier, client_metadata, extract_gemini_model_ids,
-    google_cloud_project_from_env, ineligible_or_project_error, is_gemini_model_id,
-    is_thinking_config_rejected_error, load_code_assist_request, merge_gemini_model_lists,
-    retired_individual_tier_error, validate_load_code_assist_response,
+    ProjectRef, SignaturePolicy, USER_TIER_FREE, VertexGenerateContentRequest,
+    VertexGenerateContentResponse, build_contents, build_contents_with_signature_policy,
+    build_generation_config_for_thoughts, build_generation_config_for_thoughts_with_mode,
+    build_system_instruction_with_tool_guard, build_tools, choose_onboard_tier, client_metadata,
+    extract_gemini_model_ids, google_cloud_project_from_env, ineligible_or_project_error,
+    is_gemini_model_id, is_missing_thought_signature_error, is_thinking_config_rejected_error,
+    load_code_assist_request, merge_gemini_model_lists, retired_individual_tier_error,
+    validate_load_code_assist_response,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -655,6 +656,7 @@ impl GeminiProvider {
                         system,
                         resume_session_id,
                         thinking_mode,
+                        SignaturePolicy::ReplayCarriedForward,
                     )
                     .await,
                 )
@@ -675,6 +677,7 @@ impl GeminiProvider {
         system: &str,
         resume_session_id: Option<&str>,
         thinking_mode: GeminiThinkingRequestMode,
+        signature_policy: SignaturePolicy,
     ) -> Result<(reqwest::Response, GeminiSseEnvelope)> {
         let generation_config =
             build_generation_config_for_thoughts_with_mode(model, thinking_mode);
@@ -683,7 +686,7 @@ impl GeminiProvider {
             project: state.project_id.clone(),
             user_prompt_id: Uuid::new_v4().to_string(),
             request: VertexGenerateContentRequest {
-                contents: build_contents(messages),
+                contents: build_contents_with_signature_policy(messages, signature_policy),
                 system_instruction: build_system_instruction_with_tool_guard(
                     system,
                     !tools.is_empty(),
@@ -951,6 +954,7 @@ impl Default for GeminiProvider {
 
 #[path = "lib_provider_impl.rs"]
 mod provider_impl;
+
 impl Clone for GeminiProvider {
     fn clone(&self) -> Self {
         Self {

@@ -16,8 +16,8 @@ use jcode_provider_antigravity::{
 };
 #[cfg(test)]
 use jcode_provider_antigravity::{
-    flatten_schema_combiners, generate_content_api_url, is_retryable_empty_turn, metadata_platform,
-    model_is_claude, model_is_gemini, strip_numeric_schema_bounds,
+    flatten_schema_combiners, is_retryable_empty_turn, metadata_platform, model_is_claude,
+    model_is_gemini, strip_numeric_schema_bounds,
 };
 use jcode_provider_core::{EventStream, Provider};
 #[cfg(test)]
