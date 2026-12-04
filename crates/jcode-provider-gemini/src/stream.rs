@@ -856,6 +856,25 @@ mod tests {
         assert_eq!(pro_high.thinking_budget, None);
         assert_eq!(pro_high.thinking_level.as_deref(), Some("HIGH"));
 
+        let neon_xhigh = build_generation_config_for_thoughts_with_mode(
+            "gemini-4-neon-xhigh",
+            GeminiThinkingRequestMode::Full,
+        )
+        .unwrap()
+        .thinking_config
+        .unwrap();
+        assert_eq!(neon_xhigh.include_thoughts, Some(true));
+        assert_eq!(neon_xhigh.thinking_budget, None);
+        assert_eq!(neon_xhigh.thinking_level.as_deref(), Some("XHIGH"));
+
+        assert_eq!(
+            GeminiThinkingRequestMode::Full.downgrade_for_error(
+                "gemini-4-neon-xhigh",
+                "Invalid JSON payload received at 'generation_config.thinking_config.thinking_level'"
+            ),
+            Some(GeminiThinkingRequestMode::IncludeThoughtsOnly)
+        );
+
         let claude_full = build_generation_config_for_thoughts_with_mode(
             "claude-opus-5-5-high",
             GeminiThinkingRequestMode::Full,

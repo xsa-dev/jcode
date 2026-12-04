@@ -200,8 +200,6 @@ impl GeminiThinkingRequestMode {
             || lowered.contains("thinkingbudget")
             || lowered.contains("thinking_level")
             || lowered.contains("thinkinglevel"))
-            && !lowered.contains("thinking_config")
-            && !lowered.contains("thinkingconfig")
             && !lowered.contains("include_thoughts")
             && !lowered.contains("includethoughts")
             && !lowered.contains("thinking is not supported")
@@ -236,6 +234,8 @@ fn explicit_gemini_thinking_level(lower_model: &str) -> Option<&'static str> {
         Some("LOW")
     } else if lower_model.ends_with("-medium") {
         Some("MEDIUM")
+    } else if lower_model.ends_with("-xhigh") {
+        Some("XHIGH")
     } else if lower_model.ends_with("-high") {
         Some("HIGH")
     } else {
