@@ -3,6 +3,10 @@ use super::*;
 
 pub(super) fn refresh_cached_oauth_activity(reports: &mut [ProviderUsage]) {
     for report in reports {
+        if report.provider_name == "Antigravity" {
+            attach_activity(report, "antigravity");
+            continue;
+        }
         let prefix = if report.provider_name.starts_with("Anthropic") {
             "claude:oauth:"
         } else if report.provider_name.starts_with("OpenAI") {

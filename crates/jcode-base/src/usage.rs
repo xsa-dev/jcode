@@ -414,29 +414,61 @@ fn sort_reports_most_recent_first(results: &mut [ProviderUsage]) {
     });
 }
 
+fn antigravity_usage_account_label() -> String {
+    auth::antigravity::load_tokens()
+        .ok()
+        .and_then(|tokens| {
+            tokens
+                .email
+                .as_deref()
+                .map(|email| email.trim().to_ascii_lowercase())
+                .filter(|email| !email.is_empty())
+                .or_else(|| {
+                    tokens
+                        .project_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|project| !project.is_empty())
+                        .map(str::to_string)
+                })
+        })
+        .unwrap_or_else(|| "default".to_string())
+}
+
 /// Stamp a report with last-used recency from the activity ledger: sets the
 /// sort key and appends human-readable activity details. OAuth totals
 /// are attached after fetching (including cached/error reports), so local usage
 /// never waits for the provider quota cache to expire.
 fn attach_activity(report: &mut ProviderUsage, source_key: &str) {
+    let antigravity_label = (source_key == "antigravity").then(antigravity_usage_account_label);
     let oauth_details = source_key
         .strip_prefix("openai:oauth:")
         .map(|label| {
             (
-                label,
+                Some(label),
                 crate::provider_activity::openai_oauth_usage_summary(label),
             )
         })
         .or_else(|| {
             source_key.strip_prefix("claude:oauth:").map(|label| {
                 (
-                    label,
+                    Some(label),
                     crate::provider_activity::anthropic_oauth_usage_summary(label),
+                )
+            })
+        })
+        .or_else(|| {
+            antigravity_label.as_deref().map(|label| {
+                (
+                    None,
+                    crate::provider_activity::antigravity_oauth_usage_summary(label),
                 )
             })
         });
     if let Some((label, mut details)) = oauth_details {
-        details.push(("Account label".to_string(), label.to_string()));
+        if let Some(label) = label {
+            details.push(("Account label".to_string(), label.to_string()));
+        }
         // Replace rather than duplicate local values if a caller reattaches.
         report
             .extra_info

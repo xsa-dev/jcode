@@ -26,8 +26,8 @@
 #[path = "provider_activity_oauth.rs"]
 mod oauth_usage;
 pub use oauth_usage::{
-    anthropic_oauth_usage_summary, openai_oauth_usage_summary, record_anthropic_oauth_usage,
-    record_openai_oauth_usage,
+    anthropic_oauth_usage_summary, antigravity_oauth_usage_summary, openai_oauth_usage_summary,
+    record_anthropic_oauth_usage, record_antigravity_oauth_usage, record_openai_oauth_usage,
 };
 
 use chrono::{Datelike, Utc};

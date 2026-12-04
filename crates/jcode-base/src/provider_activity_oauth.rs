@@ -13,6 +13,8 @@ struct Totals {
     output: u64,
     cached: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
+    thoughts: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
     cache_creation: u64,
     known_usd: f64,
     unpriced_requests: u64,
@@ -44,6 +46,7 @@ impl Totals {
         self.input = self.input.saturating_add(other.input);
         self.output = self.output.saturating_add(other.output);
         self.cached = self.cached.saturating_add(other.cached);
+        self.thoughts = self.thoughts.saturating_add(other.thoughts);
         self.cache_creation = self.cache_creation.saturating_add(other.cache_creation);
         self.known_usd += other.known_usd;
         self.unpriced_requests = self
@@ -84,6 +87,11 @@ impl Totals {
         } else {
             String::new()
         };
+        let thoughts = if self.thoughts > 0 {
+            format!(" · {} thoughts", format_usage_tokens(self.thoughts))
+        } else {
+            String::new()
+        };
         let created = if self.cache_creation > 0 {
             format!(
                 " · {} cache creation",
@@ -93,9 +101,10 @@ impl Totals {
             String::new()
         };
         format!(
-            "{} in · {} out{}{} · {}{}",
+            "{} in · {} out{}{}{} · {}{}",
             format_usage_tokens(self.input),
             format_usage_tokens(self.output),
+            thoughts,
             cached,
             created,
             cost,
@@ -208,6 +217,7 @@ fn priced_usage(
         input: input.unwrap_or(0),
         output: output.unwrap_or(0),
         cached,
+        thoughts: 0,
         cache_creation: 0,
         known_usd: cost.unwrap_or(0.0),
         unpriced_requests: u64::from(cost.is_none()),
@@ -315,6 +325,7 @@ fn anthropic_priced_usage(
             .saturating_add(created),
         output: output.unwrap_or(0),
         cached,
+        thoughts: 0,
         cache_creation: created,
         known_usd: cost.unwrap_or(0.0),
         unpriced_requests: u64::from(cost.is_none() || !writes_known),
@@ -376,6 +387,98 @@ pub fn anthropic_oauth_usage_summary(label: &str) -> Vec<(String, String)> {
         }
     };
     summary(&store, label, Local::now())
+}
+
+fn antigravity_path() -> anyhow::Result<std::path::PathBuf> {
+    Ok(crate::storage::jcode_dir()?.join("antigravity_oauth_usage.json"))
+}
+
+fn antigravity_priced_usage(
+    model: &str,
+    input: Option<u64>,
+    output: Option<u64>,
+    cached: Option<u64>,
+    thoughts: Option<u64>,
+) -> Totals {
+    let cached = cached.unwrap_or(0);
+    let thoughts = thoughts.unwrap_or(0);
+    let complete = input.is_some() && output.is_some() && cached <= input.unwrap_or(0);
+    let cost = jcode_provider_core::pricing::anthropic_api_pricing(model).and_then(|price| {
+        if !complete {
+            return None;
+        }
+        let (input, output) = (input?, output?);
+        let input_price = price.input_price_per_mtok_micros?;
+        let output_price = price.output_price_per_mtok_micros?;
+        let read_price = if cached > 0 {
+            price.cache_read_price_per_mtok_micros?
+        } else {
+            0
+        };
+        // Gemini/Code Assist `input` already includes `cachedContentTokenCount`.
+        Some(
+            ((input - cached) as f64 * input_price as f64
+                + cached as f64 * read_price as f64
+                + output as f64 * output_price as f64)
+                / 1_000_000_000_000.0,
+        )
+    });
+    Totals {
+        requests: 1,
+        input: input.unwrap_or(0),
+        output: output.unwrap_or(0),
+        cached,
+        thoughts,
+        cache_creation: 0,
+        known_usd: cost.unwrap_or(0.0),
+        unpriced_requests: u64::from(cost.is_none()),
+        incomplete_requests: u64::from(!complete),
+    }
+}
+
+/// Record one terminal Antigravity OAuth response against its account identity.
+/// `input` includes cached prompt tokens (`cachedContentTokenCount`), and
+/// `output` includes `thoughts` (`thoughtsTokenCount`), while `thoughts` is
+/// tracked separately so `/usage` can distinguish model reasoning from visible
+/// candidate output.
+pub fn record_antigravity_oauth_usage(
+    label: &str,
+    model: &str,
+    input: Option<u64>,
+    output: Option<u64>,
+    cached: Option<u64>,
+    thoughts: Option<u64>,
+) {
+    let label = label.trim();
+    if label.is_empty()
+        || [input, output, cached, thoughts]
+            .iter()
+            .all(Option::is_none)
+    {
+        return;
+    }
+    let totals = antigravity_priced_usage(model, input, output, cached, thoughts);
+    if let Err(error) =
+        antigravity_path().and_then(|path| update(&path, label, &totals, Local::now()))
+    {
+        crate::logging::warn(&format!(
+            "Could not persist recorded Antigravity OAuth usage: {error}"
+        ));
+    }
+}
+
+/// Local-day and lifetime recorded Antigravity OAuth usage (including thoughts).
+pub fn antigravity_oauth_usage_summary(label: &str) -> Vec<(String, String)> {
+    let store = match antigravity_path().and_then(|path| load(&path)) {
+        Ok(store) => store,
+        Err(_) => {
+            return ["Today", "Lifetime"]
+                .into_iter()
+                .map(|key| (key.into(), "Usage unavailable (unreadable ledger)".into()))
+                .collect();
+        }
+    };
+    summary(&store, label.trim(), Local::now())
 }
 
 fn summary(store: &Store, label: &str, now: DateTime<Local>) -> Vec<(String, String)> {
@@ -574,6 +677,7 @@ mod tests {
             input: 12_345_678,
             output: 999,
             cached: 1_234_567,
+            thoughts: 0,
             cache_creation: 0,
             known_usd: 12.3456,
             unpriced_requests: 12_345,

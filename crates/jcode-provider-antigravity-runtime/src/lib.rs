@@ -837,14 +837,97 @@ fn ensure_account_model(model: &str, ids: &[String]) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct AntigravityUsageSnapshot {
+    served_model: Option<String>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cached_tokens: Option<u64>,
+    thought_tokens: Option<u64>,
+}
+
+impl AntigravityUsageSnapshot {
+    fn observe(&mut self, resp: &jcode_provider_gemini::VertexGenerateContentResponse) {
+        if self.served_model.is_none()
+            && let Some(model) = resp
+                .model_version
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+        {
+            self.served_model = Some(model.to_string());
+        }
+        if let Some(usage) = resp.usage_metadata.as_ref() {
+            self.input_tokens = usage.input_token_count().or(self.input_tokens);
+            self.output_tokens = usage.output_token_count().or(self.output_tokens);
+            self.cached_tokens = usage.cached_content_token_count.or(self.cached_tokens);
+            self.thought_tokens = usage.thoughts_token_count.or(self.thought_tokens);
+        }
+    }
+
+    async fn record_for_current_account(&self, fallback_model: &str) {
+        if [
+            self.input_tokens,
+            self.output_tokens,
+            self.cached_tokens,
+            self.thought_tokens,
+        ]
+        .iter()
+        .all(Option::is_none)
+        {
+            return;
+        }
+        let label = antigravity_auth::load_tokens()
+            .ok()
+            .and_then(|tokens| {
+                tokens
+                    .email
+                    .as_deref()
+                    .map(|email| email.trim().to_ascii_lowercase())
+                    .filter(|email| !email.is_empty())
+                    .or_else(|| {
+                        tokens
+                            .project_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|project| !project.is_empty())
+                            .map(str::to_string)
+                    })
+            })
+            .unwrap_or_else(|| "default".to_string());
+        let model = self
+            .served_model
+            .as_deref()
+            .unwrap_or(fallback_model)
+            .to_string();
+        let (input, output, cached, thoughts) = (
+            self.input_tokens,
+            self.output_tokens,
+            self.cached_tokens,
+            self.thought_tokens,
+        );
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            jcode_base::provider_activity::record_antigravity_oauth_usage(
+                &label, &model, input, output, cached, thoughts,
+            );
+        })
+        .await
+        {
+            jcode_base::logging::warn(&format!("Antigravity usage recorder task failed: {error}"));
+        }
+    }
+}
+
 async fn consume_antigravity_sse_stream(
     response: reqwest::Response,
+    fallback_model: &str,
     tx: &mpsc::Sender<Result<StreamEvent>>,
 ) -> Result<GeminiStreamFinish> {
     let mut byte_stream = response.bytes_stream();
     let mut utf8 = jcode_base::util::Utf8StreamDecoder::new();
     let mut sse = GeminiSseParser::new();
     let mut acc = GeminiStreamAccumulator::new("Antigravity", false, true);
+    let mut usage_snapshot = AntigravityUsageSnapshot::default();
     let mut next_call_id = || Uuid::new_v4().to_string();
 
     while let Some(chunk_res) = byte_stream.next().await {
@@ -856,13 +939,20 @@ async fn consume_antigravity_sse_stream(
             else {
                 continue;
             };
+            usage_snapshot.observe(&resp);
             let result = acc.push_response(resp, &mut next_call_id);
             for event in result.events {
                 if tx.send(Ok(event)).await.is_err() {
+                    usage_snapshot
+                        .record_for_current_account(fallback_model)
+                        .await;
                     return Ok(GeminiStreamFinish::Completed { events: Vec::new() });
                 }
             }
             if result.pseudo_tool_call_detected {
+                usage_snapshot
+                    .record_for_current_account(fallback_model)
+                    .await;
                 return Ok(GeminiStreamFinish::PseudoToolCall { events: Vec::new() });
             }
         }
@@ -875,17 +965,27 @@ async fn consume_antigravity_sse_stream(
         else {
             continue;
         };
+        usage_snapshot.observe(&resp);
         let result = acc.push_response(resp, &mut next_call_id);
         for event in result.events {
             if tx.send(Ok(event)).await.is_err() {
+                usage_snapshot
+                    .record_for_current_account(fallback_model)
+                    .await;
                 return Ok(GeminiStreamFinish::Completed { events: Vec::new() });
             }
         }
         if result.pseudo_tool_call_detected {
+            usage_snapshot
+                .record_for_current_account(fallback_model)
+                .await;
             return Ok(GeminiStreamFinish::PseudoToolCall { events: Vec::new() });
         }
     }
 
+    usage_snapshot
+        .record_for_current_account(fallback_model)
+        .await;
     Ok(acc.finish())
 }
 
@@ -1084,13 +1184,17 @@ impl Provider for AntigravityProvider {
                         .await;
                 }
 
-                let finish = match consume_antigravity_sse_stream(response, &tx).await {
-                    Ok(finish) => finish,
-                    Err(err) => {
-                        let _ = tx.send(Err(err)).await;
-                        return;
-                    }
-                };
+                let resolved_fallback_model = provider.resolve_model_for_request(&model);
+                let finish =
+                    match consume_antigravity_sse_stream(response, &resolved_fallback_model, &tx)
+                        .await
+                    {
+                        Ok(finish) => finish,
+                        Err(err) => {
+                            let _ = tx.send(Err(err)).await;
+                            return;
+                        }
+                    };
 
                 match finish {
                     GeminiStreamFinish::Completed { events } => {
@@ -1453,6 +1557,11 @@ impl Provider for AntigravityProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
+        let current_session_id = self
+            .session_id
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         Arc::new(Self {
             client: self.client.clone(),
             model: Arc::new(RwLock::new(self.model())),
@@ -1460,9 +1569,11 @@ impl Provider for AntigravityProvider {
             backend_default_model: self.backend_default_model.clone(),
             catalog_meta: self.catalog_meta.clone(),
             swarm_mode: Arc::new(RwLock::new(self.is_swarm_mode())),
-            // A fork serves the same conversation (memory/sidecar calls), so it
-            // must reach the same backend cache shard as the parent.
-            session_id: self.session_id.clone(),
+            // Copy the current session id into an independent RwLock: same-session
+            // sidecar/compaction forks inherit the parent's cache shard, while
+            // sibling session forks that later call `set_session_id` will not
+            // overwrite the parent's or each other's session binding.
+            session_id: Arc::new(RwLock::new(current_session_id)),
         })
     }
 }

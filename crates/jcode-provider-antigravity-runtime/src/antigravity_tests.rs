@@ -1079,7 +1079,40 @@ async fn session_id_binds_from_set_session_id_and_falls_back_to_stable_id() {
         }
     }
     assert_eq!(session_event.as_deref(), Some("ses_test_affinity"));
+
+    // A fork inherits the current session id for same-session sidecar/compaction
+    // calls, but rebinding a fork (as sibling session/headless forks do) must not
+    // overwrite the parent's or another sibling's session id.
+    let same_session_fork = provider.fork();
+    let sibling_fork = provider.fork();
+    sibling_fork.set_session_id("ses_sibling_other");
+    assert_eq!(
+        provider.session_id.read().unwrap().as_str(),
+        "ses_test_affinity",
+        "rebinding a fork must not clobber the parent session id"
+    );
+
+    for (runtime, expected) in [
+        (&same_session_fork, "ses_test_affinity"),
+        (&sibling_fork, "ses_sibling_other"),
+    ] {
+        let mut s = runtime.complete(&[], &[], "hi", None).await.unwrap();
+        let mut observed = None;
+        while let Some(event) = s.next().await {
+            match event.unwrap() {
+                StreamEvent::SessionId(id) => {
+                    observed = Some(id);
+                    break;
+                }
+                StreamEvent::ConnectionType { .. } | StreamEvent::ConnectionPhase { .. } => {}
+                _ => break,
+            }
+        }
+        assert_eq!(observed.as_deref(), Some(expected));
+    }
 }
+
+#[test]
 
 fn antigravity_reasoning_effort_switches_sibling_models_and_supports_swarm() {
     let provider = AntigravityProvider::new();
@@ -1303,6 +1336,15 @@ fn antigravity_streams_gemini_thoughts_live_over_sse() {
         }
 
         server.await.unwrap();
+        let summary = jcode_base::provider_activity::antigravity_oauth_usage_summary(
+            "test@example.com",
+        );
+        assert!(
+            summary[0]
+                .1
+                .contains("20 in · 37 out · 35 thoughts"),
+            "Antigravity OAuth usage ledger must record input, total output, and thought tokens separately: {summary:?}"
+        );
         (
             saw_thinking_start,
             saw_thinking_end,

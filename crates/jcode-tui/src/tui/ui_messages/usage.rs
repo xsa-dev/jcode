@@ -152,7 +152,7 @@ mod card_parse_error_tests {
     fn narrow_activity_stacks_periods_and_keeps_cache_creation() {
         let lines = activity_summary_lines(
             "No recorded usage",
-            "100 in · 20 out · 40 cache creation · cost unknown",
+            "100 in · 20 out · 15 thoughts · 40 cache creation · cost unknown",
             24,
         );
         let text = lines
@@ -161,6 +161,7 @@ mod card_parse_error_tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("No recorded usage"));
+        assert!(text.contains("Thoughts"));
         assert!(text.contains("Cache creation"));
         assert!(text.contains("Unknown*"));
         assert!(lines.iter().all(|line| line.width() <= 24));
@@ -498,14 +499,15 @@ fn activity_summary_lines(today: &str, lifetime: &str, width: usize) -> Vec<Line
     let value = Style::default().fg(rgb(VALUE_STYLE.0, VALUE_STYLE.1, VALUE_STYLE.2));
     let cached = usage_utilization_style(0.0);
     let parse = |text: &str| {
-        let mut cells = vec!["—".to_string(); 5];
+        let mut cells = vec!["—".to_string(); 6];
         let mut notes = Vec::new();
         for part in text.split(" · ") {
             let field = [
                 (" in", 0),
                 (" cached", 1),
                 (" out", 2),
-                (" cache creation", 4),
+                (" thoughts", 3),
+                (" cache creation", 5),
             ]
             .into_iter()
             .find_map(|(suffix, index)| part.strip_suffix(suffix).map(|s| (index, s)));
@@ -545,7 +547,7 @@ fn activity_summary_lines(today: &str, lifetime: &str, width: usize) -> Vec<Line
                         format!("{grouped}.{cents}")
                     })
                     .unwrap_or_else(|| estimate.to_string());
-                cells[3] = if rest.is_empty() {
+                cells[4] = if rest.is_empty() {
                     estimate
                 } else {
                     format!("{estimate}*")
@@ -565,6 +567,7 @@ fn activity_summary_lines(today: &str, lifetime: &str, width: usize) -> Vec<Line
         "Input",
         "Cached",
         "Output",
+        "Thoughts",
         "Est. API value",
         "Cache creation",
     ];
@@ -592,7 +595,8 @@ fn activity_summary_lines(today: &str, lifetime: &str, width: usize) -> Vec<Line
             ),
         ]);
         for (index, name) in labels.iter().enumerate() {
-            if index == 4 && today_cells[index] == "—" && lifetime_cells[index] == "—" {
+            if matches!(index, 3 | 5) && today_cells[index] == "—" && lifetime_cells[index] == "—"
+            {
                 continue;
             }
             lines.push(Line::from(vec![
@@ -618,7 +622,7 @@ fn activity_summary_lines(today: &str, lifetime: &str, width: usize) -> Vec<Line
                 continue;
             }
             for (index, name) in labels.iter().enumerate() {
-                if index == 4 && cells[index] == "—" {
+                if matches!(index, 3 | 5) && cells[index] == "—" {
                     continue;
                 }
                 if name.width() + cells[index].width() + 2 <= width {
