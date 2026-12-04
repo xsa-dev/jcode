@@ -186,6 +186,7 @@ impl Provider for CopilotApiProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
+        let current_effort = self.current_reasoning_effort();
         Arc::new(CopilotApiProvider {
             client: self.client.clone(),
             model: Arc::new(RwLock::new(self.model())),
@@ -197,9 +198,14 @@ impl Provider for CopilotApiProvider {
             machine_id: self.machine_id.clone(),
             init_ready: self.init_ready.clone(),
             init_done: self.init_done.clone(),
-            premium_mode: self.premium_mode.clone(),
-            user_turn_count: self.user_turn_count.clone(),
-            reasoning_effort: self.reasoning_effort.clone(),
+            premium_mode: Arc::new(std::sync::atomic::AtomicU8::new(
+                self.premium_mode.load(std::sync::atomic::Ordering::Relaxed),
+            )),
+            user_turn_count: Arc::new(std::sync::atomic::AtomicU64::new(
+                self.user_turn_count
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            )),
+            reasoning_effort: Arc::new(RwLock::new(current_effort)),
             model_efforts: self.model_efforts.clone(),
             created_at: self.created_at,
         })

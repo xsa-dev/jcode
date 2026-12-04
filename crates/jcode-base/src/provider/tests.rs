@@ -933,12 +933,16 @@ impl Provider for StubExternalRuntime {
         Ok(())
     }
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(StubExternalRuntime::new(
+        let forked = StubExternalRuntime::new(
             self.name,
             self.provider_label,
             self.api_method,
             self.models,
-        ))
+        );
+        *forked.model.write().unwrap() = self.model();
+        *forked.credential_mode.write().unwrap() = self.credential_mode();
+        *forked.oauth_account.write().unwrap() = self.oauth_account_label();
+        Arc::new(forked)
     }
 
     fn set_oauth_account(&self, label: Option<&str>) -> anyhow::Result<()> {

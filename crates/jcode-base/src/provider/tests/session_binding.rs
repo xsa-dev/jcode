@@ -120,6 +120,53 @@ fn session_binding_fork_retains_identity_and_rebinding_is_local_to_router() {
 }
 
 #[test]
+fn session_binding_fork_isolates_antigravity_gemini_and_copilot_subprovider_slots() {
+    let runtime = enter_test_runtime();
+    runtime.block_on(async {
+        for (active, slot_kind) in [
+            (ActiveProvider::Antigravity, "antigravity"),
+            (ActiveProvider::Gemini, "gemini"),
+            (ActiveProvider::Copilot, "copilot"),
+        ] {
+            let router = test_multi_provider_with_cursor();
+            *router.cursor.write().unwrap() = None;
+            *router.active.write().unwrap() = active;
+            let recording = Arc::new(SessionRecordingProvider::default());
+            match slot_kind {
+                "antigravity" => *router.antigravity.write().unwrap() = Some(recording.clone()),
+                "gemini" => *router.gemini.write().unwrap() = Some(recording.clone()),
+                "copilot" => *router.copilot_api.write().unwrap() = Some(recording.clone()),
+                _ => unreachable!(),
+            }
+            router.set_session_id("parent-session");
+            router.prewarm(&[], "static").await;
+
+            // Fork two independent sessions from the router and interleave calls:
+            // neither fork's set_session_id nor model selection may leak into the
+            // parent or the other fork.
+            let fork_a = router.fork();
+            let fork_b = router.fork();
+            fork_a.set_session_id("session-a");
+            fork_b.set_session_id("session-b");
+
+            let _ = fork_a.complete(&[], &[], "sys", None).await.unwrap();
+            let _ = fork_b.complete(&[], &[], "sys", None).await.unwrap();
+            let _ = router.complete(&[], &[], "sys", None).await.unwrap();
+            assert_eq!(
+                *recording.observed.lock().unwrap(),
+                vec![
+                    ("prewarm", Some("parent-session".into())),
+                    ("complete", Some("session-a".into())),
+                    ("complete", Some("session-b".into())),
+                    ("complete", Some("parent-session".into())),
+                ],
+                "slot {slot_kind} must isolate session bindings across MultiProvider::fork()"
+            );
+        }
+    });
+}
+
+#[test]
 fn session_binding_new_session_fork_starts_unbound() {
     static OBSERVED: std::sync::LazyLock<SessionObservations> =
         std::sync::LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));

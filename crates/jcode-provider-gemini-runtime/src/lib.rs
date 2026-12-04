@@ -55,6 +55,10 @@ pub struct GeminiProvider {
     model: Arc<RwLock<String>>,
     state: Arc<Mutex<Option<CachedGeminiState>>>,
     fetched_models: Arc<RwLock<Vec<String>>>,
+    /// Stable per-conversation session id adopted from `set_session_id` (or
+    /// initialized on construction) so Code Assist requests stay pinned to a
+    /// session's own cache shard across forks,compaction, and project refresh.
+    session_id: Arc<RwLock<String>>,
 }
 
 /// How the Gemini provider authenticates to Google.
@@ -88,6 +92,7 @@ impl GeminiProvider {
             model: Arc::new(RwLock::new(model)),
             state: Arc::new(Mutex::new(None)),
             fetched_models: Arc::new(RwLock::new(Vec::new())),
+            session_id: Arc::new(RwLock::new(Uuid::new_v4().to_string())),
         };
         provider.seed_cached_catalog();
         provider
@@ -681,6 +686,22 @@ impl GeminiProvider {
     ) -> Result<(reqwest::Response, GeminiSseEnvelope)> {
         let generation_config =
             build_generation_config_for_thoughts_with_mode(model, thinking_mode);
+        let session_id = resume_session_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let bound = self
+                    .session_id
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                if bound.is_empty() {
+                    state.session_id.clone()
+                } else {
+                    bound
+                }
+            });
         let request = CodeAssistGenerateRequest {
             model: model.to_string(),
             project: state.project_id.clone(),
@@ -700,12 +721,7 @@ impl GeminiProvider {
                     })
                 },
                 generation_config,
-                session_id: Some(
-                    resume_session_id
-                        .filter(|value| !value.trim().is_empty())
-                        .unwrap_or(&state.session_id)
-                        .to_string(),
-                ),
+                session_id: Some(session_id),
             },
         };
 
@@ -962,6 +978,7 @@ impl Clone for GeminiProvider {
             model: self.model.clone(),
             state: self.state.clone(),
             fetched_models: self.fetched_models.clone(),
+            session_id: self.session_id.clone(),
         }
     }
 }

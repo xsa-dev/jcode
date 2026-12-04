@@ -216,6 +216,7 @@ impl Provider for GeminiProvider {
                     model: provider.model.clone(),
                     state: state_cache.clone(),
                     fetched_models: provider.fetched_models.clone(),
+                    session_id: provider.session_id.clone(),
                 };
                 match provider.ensure_state().await {
                     Ok(state) => state,
@@ -226,12 +227,23 @@ impl Provider for GeminiProvider {
                 }
             };
 
+            let effective_session_id = resume_session_id
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| {
+                    let bound = provider
+                        .session_id
+                        .read()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone();
+                    if bound.is_empty() {
+                        state.session_id.clone()
+                    } else {
+                        bound
+                    }
+                });
             let _ = tx
-                .send(Ok(StreamEvent::SessionId(
-                    resume_session_id
-                        .clone()
-                        .unwrap_or_else(|| state.session_id.clone()),
-                )))
+                .send(Ok(StreamEvent::SessionId(effective_session_id)))
                 .await;
             let _ = tx
                 .send(Ok(StreamEvent::ConnectionPhase {
@@ -399,6 +411,17 @@ impl Provider for GeminiProvider {
         "gemini"
     }
 
+    fn set_session_id(&self, session_id: &str) {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        *self
+            .session_id
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = trimmed.to_string();
+    }
+
     fn model(&self) -> String {
         self.model
             .read()
@@ -485,11 +508,17 @@ impl Provider for GeminiProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
+        let current_session_id = self
+            .session_id
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         Arc::new(Self {
             client: self.client.clone(),
             model: Arc::new(RwLock::new(self.model())),
             state: self.state.clone(),
             fetched_models: self.fetched_models.clone(),
+            session_id: Arc::new(RwLock::new(current_session_id)),
         })
     }
 
