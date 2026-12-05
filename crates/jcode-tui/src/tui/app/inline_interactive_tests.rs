@@ -45,7 +45,7 @@ fn ssh_model_picker_uses_wire_catalog_without_local_cache() {
 use super::{
     REMOTE_MODEL_CATALOG_CACHE_MAX_AGE_SECS, REMOTE_MODEL_CATALOG_CACHE_VERSION,
     REMOTE_MODEL_CATALOG_MAX_DETAIL_BYTES, RemoteModelCatalogCache,
-    filter_routes_by_provider_allowlist, key_char_eq_ignore_ascii_case,
+    filter_routes_by_provider_allowlist, filter_unavailable_routes, key_char_eq_ignore_ascii_case,
     model_picker_effort_matches_default, model_picker_route_is_current,
     model_picker_route_is_default, model_picker_route_is_recommended,
     next_model_favorite_after_current, picker_is_runtime_model_picker,
@@ -854,5 +854,50 @@ fn provider_allowlist_keeps_only_exact_active_route_when_model_and_provider_over
             ("gpt-5.5", "OpenAI", "openai-oauth"),
             ("qwen3-coder", "llama.cpp", "openai-compatible:llamacpp"),
         ]
+    );
+}
+
+#[test]
+fn hide_unavailable_drops_unavailable_routes_but_keeps_current() {
+    let unavailable = |model: &str, provider: &str, api_method: &str| {
+        let mut route = model_route(model, provider, api_method);
+        route.available = false;
+        route.detail = "no Claude login".to_string();
+        route
+    };
+    let routes = vec![
+        model_route("gpt-5.5", "OpenAI", "openai-oauth"),
+        unavailable("claude-fable-5", "Anthropic", "claude-oauth"),
+        unavailable("claude-fable-5", "Anthropic", "claude-api"),
+        unavailable("claude-opus-4-6", "Anthropic", "claude-oauth"),
+    ];
+
+    // Disabled: no-op.
+    assert_eq!(
+        filter_unavailable_routes(routes.clone(), false, "gpt-5.5", "OpenAI", None).len(),
+        routes.len()
+    );
+
+    // Enabled: unavailable routes are dropped.
+    let filtered = filter_unavailable_routes(routes.clone(), true, "gpt-5.5", "OpenAI", None);
+    let models: Vec<&str> = filtered.iter().map(|r| r.model.as_str()).collect();
+    assert_eq!(models, ["gpt-5.5"]);
+
+    // The active route stays even when it is unavailable.
+    let filtered = filter_unavailable_routes(
+        routes.clone(),
+        true,
+        "claude-opus-4-6",
+        "Anthropic",
+        Some("claude-oauth"),
+    );
+    let models: Vec<&str> = filtered.iter().map(|r| r.model.as_str()).collect();
+    assert_eq!(models, ["gpt-5.5", "claude-opus-4-6"]);
+
+    // Nothing available: fall back to the full list instead of an empty picker.
+    let none_available: Vec<_> = routes.into_iter().skip(1).collect();
+    assert_eq!(
+        filter_unavailable_routes(none_available.clone(), true, "x", "OpenAI", None).len(),
+        none_available.len()
     );
 }

@@ -1265,6 +1265,11 @@ pub struct ProviderConfig {
     /// "openai-compatible:myprofile", ...), or openai-compatible profile ids
     /// ("myprofile"). The active model's routes always stay visible.
     pub model_picker_providers: Option<Vec<String>>,
+    /// Hide routes the picker would mark unavailable (`×`, e.g. "no API key",
+    /// "no Claude login") from /model. The active model's routes always stay
+    /// visible, and a picker with no available routes falls back to the full
+    /// list. Default: false.
+    pub model_picker_hide_unavailable: bool,
     /// Max seconds to wait for streaming data before timing out a request with
     /// no data received. Base budget only: high reasoning efforts scale it up
     /// automatically (see `jcode_base::provider::stream_idle_timeout_for_effort`).
@@ -1308,6 +1313,7 @@ impl Default for ProviderConfig {
             gemini_force_oauth: false,
             gemini_project: None,
             model_picker_providers: None,
+            model_picker_hide_unavailable: false,
             stream_idle_timeout_secs: 180,
             max_retries: 8,
             retry_backoff_cap_secs: 30,

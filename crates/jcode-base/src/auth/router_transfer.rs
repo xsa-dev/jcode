@@ -50,6 +50,7 @@ pub const ROUTING_CONFIG_KEYS: &[&str] = &[
     "cross_provider_failover",
     "same_provider_account_failover",
     "model_picker_providers",
+    "model_picker_hide_unavailable",
     "gemini_force_oauth",
     "gemini_project",
 ];

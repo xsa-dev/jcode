@@ -588,6 +588,9 @@ cross_provider_failover = "countdown"
 # openai-compatible profile ids ("myprofile"). The active model's routes always
 # stay visible. Unset or empty = show everything.
 # model_picker_providers = ["myprofile", "openrouter"]
+# Hide routes marked unavailable (x) in /model, such as providers without a
+# login or API key. The active model always stays visible. Default: false.
+# model_picker_hide_unavailable = true
 # Max seconds to wait for streaming data before timing out a request with no
 # data received. Raise this for slow reasoning models (e.g. DeepSeek) that think
 # silently for minutes before emitting tokens. Default: 180.

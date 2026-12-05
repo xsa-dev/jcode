@@ -111,6 +111,52 @@ fn model_picker_favorites_path() -> Option<std::path::PathBuf> {
 mod placeholder_routes;
 use placeholder_routes::route_supports_reasoning_effort;
 
+/// Whether `route` is the active model on the active provider/api method.
+fn model_route_is_active(
+    route: &crate::provider::ModelRoute,
+    current_model: &str,
+    current_provider: &str,
+    current_api_method: Option<&str>,
+) -> bool {
+    route.model == current_model
+        && crate::provider::model_route_provider_labels_match(&route.provider, current_provider)
+        && current_api_method.is_none_or(|api_method| {
+            crate::provider::ModelRouteApiMethod::parse(&route.api_method)
+                == crate::provider::ModelRouteApiMethod::parse(api_method)
+                && jcode_provider_core::oauth_account_label(&route.api_method)
+                    == jcode_provider_core::oauth_account_label(api_method)
+        })
+}
+
+/// Apply `provider.model_picker_hide_unavailable`: drop routes the picker
+/// would render with the `×` unavailable marker. The active route is kept so
+/// the current selection never disappears, and if nothing would remain the
+/// unfiltered list is returned instead of an empty picker.
+fn filter_unavailable_routes(
+    routes: Vec<crate::provider::ModelRoute>,
+    hide_unavailable: bool,
+    current_model: &str,
+    current_provider: &str,
+    current_api_method: Option<&str>,
+) -> Vec<crate::provider::ModelRoute> {
+    if !hide_unavailable {
+        return routes;
+    }
+    let filtered: Vec<crate::provider::ModelRoute> = routes
+        .iter()
+        .filter(|route| {
+            route.available
+                || model_route_is_active(route, current_model, current_provider, current_api_method)
+        })
+        .cloned()
+        .collect();
+    if filtered.iter().any(|route| route.available) {
+        filtered
+    } else {
+        routes
+    }
+}
+
 /// Apply the `provider.model_picker_providers` allowlist (issue #460).
 ///
 /// Each allowlist entry can name a provider label ("openai", "llama.cpp",
@@ -170,14 +216,7 @@ fn filter_routes_by_provider_allowlist(
     };
 
     let route_is_current = |route: &crate::provider::ModelRoute| {
-        route.model == current_model
-            && crate::provider::model_route_provider_labels_match(&route.provider, current_provider)
-            && current_api_method.is_none_or(|api_method| {
-                crate::provider::ModelRouteApiMethod::parse(&route.api_method)
-                    == crate::provider::ModelRouteApiMethod::parse(api_method)
-                    && jcode_provider_core::oauth_account_label(&route.api_method)
-                        == jcode_provider_core::oauth_account_label(api_method)
-            })
+        model_route_is_active(route, current_model, current_provider, current_api_method)
     };
     let filtered: Vec<crate::provider::ModelRoute> = routes
         .iter()
@@ -1459,6 +1498,13 @@ impl App {
         let routes = filter_routes_by_provider_allowlist(
             routes,
             config.provider.model_picker_providers.as_deref(),
+            &current_model,
+            &current_provider,
+            current_api_method.as_deref(),
+        );
+        let routes = filter_unavailable_routes(
+            routes,
+            config.provider.model_picker_hide_unavailable,
             &current_model,
             &current_provider,
             current_api_method.as_deref(),
