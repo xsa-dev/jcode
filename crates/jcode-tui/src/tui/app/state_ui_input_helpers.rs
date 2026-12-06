@@ -153,6 +153,8 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
         "/initiatives",
         "Open initiatives overview / resume tracked initiatives",
     ),
+    RegisteredCommand::public("/goal", "Set a mission objective or manage its status"),
+    RegisteredCommand::public("/mission", "Alias for /goal"),
     RegisteredCommand::public("/goals", "Legacy alias for /initiatives"),
     RegisteredCommand::public("/swarm", "Toggle swarm feature"),
     RegisteredCommand::public("/overnight", "Run a supervised overnight coordinator"),

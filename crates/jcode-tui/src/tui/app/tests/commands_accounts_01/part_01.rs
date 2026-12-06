@@ -928,7 +928,7 @@ fn test_goals_command_opens_overview_in_side_panel() {
 }
 
 #[test]
-fn test_mission_and_goal_commands_are_disabled() {
+fn test_mission_command_sets_and_shows_status() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
     let prev_home = std::env::var_os("JCODE_HOME");
@@ -937,39 +937,32 @@ fn test_mission_and_goal_commands_are_disabled() {
     let mut app = create_test_app();
     app.input = "/mission make browser control reliable".to_string();
     app.submit_input();
-    assert!(!app.is_processing, "/mission must not start a turn");
+    assert!(!app.is_processing, "/mission should queue before the event loop starts the turn");
+    assert!(app.pending_queued_dispatch, "/mission should dispatch immediately");
+    let queued = app.queued_messages.last().expect("missing mission kickoff prompt");
+    assert!(queued.contains("Start the active mission now"));
+    assert!(queued.contains("make browser control reliable"));
     assert!(
-        !app.pending_queued_dispatch,
-        "/mission must not queue dispatch"
+        app.display_messages()
+            .last()
+            .expect("missing mission set message")
+            .content
+            .contains("Mission set")
     );
-    assert!(
-        app.queued_messages.is_empty(),
-        "/mission must not queue prompts"
-    );
-    assert!(
-        crate::mission::load(&app.session.id)
-            .expect("load mission")
-            .is_none(),
-        "/mission must not create a mission"
-    );
+
+    app.pending_queued_dispatch = false;
+    app.queued_messages.clear();
 
     app.input = "/goal status".to_string();
     app.submit_input();
-    assert!(!app.is_processing, "/goal must not start a turn");
-    assert!(
-        !app.pending_queued_dispatch,
-        "/goal must not queue dispatch"
-    );
-    assert!(
-        app.queued_messages.is_empty(),
-        "/goal must not queue prompts"
-    );
-    assert!(
-        crate::mission::load(&app.session.id)
-            .expect("load mission")
-            .is_none(),
-        "/goal must not create a mission"
-    );
+    assert!(!app.is_processing, "/goal status must not start a stuck Sending turn");
+    assert!(!app.pending_queued_dispatch, "/goal status must not queue dispatch");
+    let msg = app
+        .display_messages()
+        .last()
+        .expect("missing mission status message");
+    assert!(msg.content.contains("make browser control reliable"));
+    assert!(msg.content.contains("Long-horizon intent"));
 
     if let Some(prev_home) = prev_home {
         crate::env::set_var("JCODE_HOME", prev_home);
@@ -1559,3 +1552,33 @@ fn test_compact_mode_command_updates_local_session_mode() {
 
 #[path = "part_01_runtime_mode_status.rs"]
 mod runtime_mode_status;
+
+#[test]
+fn test_mission_resume_dispatches_continuation() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = std::env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp.path());
+
+    let mut app = create_test_app();
+    crate::mission::set(&app.session.id, "make browser control reliable").expect("set mission");
+    crate::mission::update_status(&app.session.id, crate::mission::MissionStatus::Paused)
+        .expect("pause mission");
+
+    app.input = "/mission resume".to_string();
+    app.submit_input();
+
+    assert!(app.pending_queued_dispatch, "/mission resume should dispatch immediately");
+    let queued = app
+        .queued_messages
+        .last()
+        .expect("missing mission resume prompt");
+    assert!(queued.contains("Continue the active mission now"));
+    assert!(queued.contains("make browser control reliable"));
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
