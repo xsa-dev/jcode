@@ -52,6 +52,18 @@ CLIProxy instance, Jcode can show proxy status instead of a misleading API-dolla
 usage total. Status is collected by the daemon, not by the rendering client.
 Remote clients must use the daemon snapshot and must not probe their own localhost.
 
+`/usage` includes a CLIProxy card for matched local profiles, alongside other
+connected providers. `/usage cxyrs` filters the report to that profile. The
+compact usage widget shows the same proxy limits and status. Missing quota
+windows and unknown reset times remain explicit, rather than becoming 0% or
+causing an otherwise valid window to disappear.
+
+The transport indicator describes the session's last observed Jcode-to-proxy
+transport, not the configured preference or a guarantee about the proxy's
+upstream connection. Before a model request has reported its transport it is
+unknown. A previously observed persistent WebSocket is not proof that the socket
+is currently open while the session is idle.
+
 ## What the status means
 
 - **Online** means the authenticated model catalog responded successfully. It is
@@ -72,6 +84,9 @@ Remote clients must use the daemon snapshot and must not probe their own localho
 - **Quota unavailable** means no authoritative quota source was available. Jcode
   must not display fabricated zero usage or infer quota from scheduling weights.
 - Errors and stale snapshots must remain distinguishable from a healthy proxy.
+- Management-key errors, a missing quota-monitor plugin, rate limiting and
+  unreachable quota probes are shown separately from client/catalog health.
+  Error messages are bounded categories, never upstream response bodies.
 
 The local model catalog probe is read-only. It does not send a model prompt, spend
 completion tokens, reset a quota window, or change account scheduling.
