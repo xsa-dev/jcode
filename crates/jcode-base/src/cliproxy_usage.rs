@@ -50,6 +50,12 @@ pub fn cached(profile: &str) -> Option<ProxyUsage> {
         .cloned()
 }
 
+/// Read-only snapshot for UI reports. Remote clients use only daemon-published
+/// values here, never their own local configuration or credential files.
+pub fn snapshots() -> Vec<ProxyUsage> {
+    REMOTE.get_or_init(Mutex::default).lock().unwrap().clone()
+}
+
 fn matches_config(base: &str, config: &serde_yaml::Value) -> bool {
     let Ok(url) = reqwest::Url::parse(base) else {
         return false;
