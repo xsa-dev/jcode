@@ -275,45 +275,51 @@ fn decide_mode_probes_orca_case_insensitively() {
 }
 
 #[test]
-fn decide_mode_defaults_to_fast_path() {
-    // Env already identified a graphics terminal: stay fast.
-    assert_eq!(
-        decide_picker_init_mode(None, Some(ProtocolType::Kitty), Multiplexer::None, None),
-        PickerInitMode::Fast
-    );
-    // An env miss must not turn an optional capability query into a
-    // two-second startup stall. Multiplexer users can opt in explicitly.
-    assert_eq!(
-        decide_picker_init_mode(None, None, Multiplexer::Herdr, None),
-        PickerInitMode::Fast
-    );
-    assert_eq!(
-        decide_picker_init_mode(None, None, Multiplexer::None, None),
-        PickerInitMode::Fast
-    );
-    for term_program in [
-        None,
-        Some(""),
-        Some("kitty"),
-        Some("ghostty"),
-        Some("WezTerm"),
-        Some("iTerm.app"),
-        Some("foot"),
-        Some("xterm"),
-        Some("Orca Nightly"),
-        Some("not-orca"),
-        Some(" Orca "),
-    ] {
+fn decide_mode_keeps_recognized_graphics_terminals_fast() {
+    for term_program in ["kitty", "ghostty", "WezTerm", "foot"] {
+        let protocol = infer_protocol_from_env(None, Some(term_program), None, None);
+        assert!(protocol.is_some(), "{term_program}");
         assert_eq!(
-            decide_picker_init_mode(None, None, Multiplexer::None, term_program),
+            decide_picker_init_mode(None, protocol, Multiplexer::None, Some(term_program)),
             PickerInitMode::Fast,
-            "{term_program:?}"
+            "{term_program}"
         );
+    }
+    // Real iTerm2 remains disabled unless explicitly opted in.
+    assert_eq!(
+        decide_picker_init_mode(None, None, Multiplexer::None, Some("iTerm.app")),
+        PickerInitMode::Fast
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn decide_mode_bounds_unknown_terminal_probes() {
+    for multiplexer in [
+        Multiplexer::None,
+        Multiplexer::Tmux,
+        Multiplexer::Screen,
+        Multiplexer::Herdr,
+        Multiplexer::Zellij,
+    ] {
+        for term_program in [None, Some(""), Some("xterm"), Some("herdr")] {
+            assert_eq!(
+                decide_picker_init_mode(None, None, multiplexer, term_program),
+                PickerInitMode::ProbeBounded,
+                "{multiplexer:?} {term_program:?}"
+            );
+            assert_eq!(
+                decide_picker_init_mode(Some(false), None, multiplexer, term_program),
+                PickerInitMode::Fast,
+                "force-off {multiplexer:?} {term_program:?}"
+            );
+        }
     }
 }
 
+#[cfg(unix)]
 #[test]
-fn decide_mode_keeps_orca_multiplexers_fast_unless_forced() {
+fn decide_mode_bounds_orca_multiplexer_probes_unless_forced() {
     for multiplexer in [
         Multiplexer::Tmux,
         Multiplexer::Screen,
@@ -322,7 +328,7 @@ fn decide_mode_keeps_orca_multiplexers_fast_unless_forced() {
     ] {
         assert_eq!(
             decide_picker_init_mode(None, None, multiplexer, Some("Orca")),
-            PickerInitMode::Fast
+            PickerInitMode::ProbeBounded
         );
         assert_eq!(
             decide_picker_init_mode(Some(true), None, multiplexer, Some("Orca")),

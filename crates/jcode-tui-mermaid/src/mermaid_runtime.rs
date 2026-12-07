@@ -1,9 +1,14 @@
 use super::*;
 
+#[cfg(unix)]
+#[path = "mermaid_runtime/bounded_probe.rs"]
+mod bounded_probe;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PickerInitMode {
     Fast,
     Probe,
+    ProbeBounded,
 }
 
 /// Terminal multiplexers / agent-multiplexers that sit between jcode and the
@@ -214,22 +219,33 @@ fn parse_env_bool(raw: &str) -> Option<bool> {
 ///   always wins so users can force either behavior.
 /// * Without an override, Orca is probed automatically outside multiplexers:
 ///   it answers capability queries, including when inline images are disabled,
-///   so the probe respects that setting. Other terminals keep the fast path because
-///   the upstream stdio probe can block for two seconds if they do not answer.
-///   Multiplexer users can opt into the probe with `JCODE_MERMAID_PICKER_PROBE=1`.
+///   so the probe respects that setting. Recognized terminals keep the fast path.
+/// * An environment miss uses a bounded synchronous probe on Unix. This detects
+///   terminals such as foot configured with TERM=xterm-256color, including
+///   multiplexers that hide the outer terminal, without a two-second stall or
+///   a lingering stdin reader after timeout.
 pub(super) fn decide_picker_init_mode(
     probe_override: Option<bool>,
-    _env_protocol: Option<ProtocolType>,
+    env_protocol: Option<ProtocolType>,
     multiplexer: Multiplexer,
     term_program: Option<&str>,
 ) -> PickerInitMode {
-    if probe_override.unwrap_or(
-        multiplexer == Multiplexer::None
-            && term_program.is_some_and(|program| program.eq_ignore_ascii_case("Orca")),
-    ) {
-        PickerInitMode::Probe
-    } else {
-        PickerInitMode::Fast
+    match probe_override {
+        Some(true) => PickerInitMode::Probe,
+        Some(false) => PickerInitMode::Fast,
+        None if multiplexer == Multiplexer::None
+            && term_program.is_some_and(|program| program.eq_ignore_ascii_case("Orca")) =>
+        {
+            PickerInitMode::Probe
+        }
+        None if cfg!(unix)
+            && env_protocol.is_none()
+            && !term_program
+                .is_some_and(|program| program.to_ascii_lowercase().contains("iterm")) =>
+        {
+            PickerInitMode::ProbeBounded
+        }
+        None => PickerInitMode::Fast,
     }
 }
 
@@ -415,6 +431,32 @@ fn probe_picker() -> Picker {
     picker
 }
 
+/// Check unknown terminals without leaving a background reader attached to
+/// stdin if a terminal or multiplexer does not answer capability queries.
+fn bounded_probe_picker() -> Picker {
+    let mut picker = fast_picker();
+    #[cfg(unix)]
+    if !real_iterm2_without_opt_in() {
+        match bounded_probe::detect_protocol(
+            std::time::Duration::from_millis(150),
+            detect_multiplexer_from_env() == Multiplexer::Tmux,
+        ) {
+            Ok(Some(protocol)) => {
+                crate::log_info(&format!(
+                    "Mermaid picker bounded probe detected protocol: {:?}",
+                    protocol
+                ));
+                picker.set_protocol_type(protocol);
+            }
+            Ok(None) => {}
+            Err(error) => crate::log_warn(&format!(
+                "Mermaid picker bounded probe failed ({error}); using fast picker fallback"
+            )),
+        }
+    }
+    picker
+}
+
 /// Start loading the system font database on a background thread.
 ///
 /// Called lazily from [`crate::is_mermaid_lang`] the first time mermaid
@@ -437,9 +479,10 @@ pub(crate) fn prewarm_svg_font_db_async() {
 
 /// Initialize the global picker.
 /// By default jcode probes Orca automatically outside multiplexers and uses
-/// environment-based detection elsewhere to avoid waiting on capability responses.
+/// environment-based detection for recognized terminals. Unknown Unix terminals
+/// get a synchronous capability probe capped at 150ms.
 /// Set JCODE_MERMAID_PICKER_PROBE=1 to force the authoritative stdio probe, or
-/// =0 to retain the fast path even in Orca. Cache eviction runs once before image
+/// =0 to retain the fast path everywhere. Cache eviction runs once before image
 /// rendering can begin so it cannot delete a file between materialization and
 /// in-memory cache registration.
 pub fn init_picker() {
@@ -471,6 +514,7 @@ pub fn init_picker() {
         let mut picker = match mode {
             PickerInitMode::Fast => fast_picker(),
             PickerInitMode::Probe => probe_picker(),
+            PickerInitMode::ProbeBounded => bounded_probe_picker(),
         };
         apply_multiplexer_protocol_limits(&mut picker, multiplexer);
         Some(picker)
