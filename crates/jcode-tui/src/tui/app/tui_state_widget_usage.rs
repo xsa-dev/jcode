@@ -19,17 +19,28 @@ impl App {
                 .unwrap_or_default()
                 .as_secs()
                 .saturating_sub(snapshot.checked_at);
-            let status = if age > 90 {
+            let status = if !snapshot.online {
+                if age > 90 {
+                    "Offline · stale"
+                } else {
+                    "Offline"
+                }
+            } else if age > 90 {
                 "Stale"
-            } else if snapshot.online {
-                "Online"
             } else {
-                "Offline"
+                "Online"
             };
             let quota = snapshot.quota.as_ref();
             let known_quota = quota.is_some_and(|q| !q.stale) && age <= 90;
             return Some(crate::tui::info_widget::UsageInfo {
                 provider: crate::tui::info_widget::UsageProvider::Proxy,
+                proxy: Some(crate::tui::info_widget::ProxyUsageInfo {
+                    quota: quota.cloned().map(|mut q| {
+                        q.stale |= age > 90;
+                        q
+                    }),
+                    transport: self.connection_type.clone(),
+                }),
                 five_hour: quota.and_then(|q| q.five_hour).unwrap_or_default(),
                 five_hour_resets_at: known_quota
                     .then(|| quota.and_then(|q| q.five_hour_resets_at.clone()))
@@ -51,6 +62,8 @@ impl App {
                     (Some(total), Some(disabled)) => {
                         format!("{total} accounts · {disabled} disabled")
                     }
+                    (Some(total), None) => format!("{total} accounts · disabled unknown"),
+                    (None, Some(disabled)) => format!("Accounts unknown · {disabled} disabled"),
                     _ => "Accounts unavailable".into(),
                 }),
                 account_hint: Some(if known_quota {
@@ -107,6 +120,7 @@ impl App {
             limit_reached: false,
             available: true,
             account_hint: None,
+            ..Default::default()
         };
 
         match route.provider {
@@ -129,6 +143,7 @@ impl App {
                 limit_reached: false,
                 available: display_input_tokens > 0 || display_output_tokens > 0,
                 account_hint: None,
+                ..Default::default()
             }),
             WidgetProviderKind::Anthropic => {
                 match auth_method {
@@ -178,6 +193,7 @@ impl App {
                     limit_reached: false,
                     available: usage.last_error.is_none(),
                     account_hint: None,
+                    ..Default::default()
                 })
             }
             WidgetProviderKind::OpenAI => {
@@ -257,6 +273,7 @@ impl App {
                         || self.usage_reset.openai_quota_rejected,
                     available: openai_usage.has_limits() && openai_usage.last_error.is_none(),
                     account_hint: None,
+                    ..Default::default()
                 })
             }
             WidgetProviderKind::Gemini => None,

@@ -382,9 +382,18 @@ pub enum AuthMethod {
     GeminiOAuth,
 }
 
+/// Proxy-specific optional observations. Unknown windows stay absent, never zero.
+#[derive(Debug, Default, Clone)]
+pub struct ProxyUsageInfo {
+    pub quota: Option<crate::cliproxy_usage::ProxyQuota>,
+    /// Actual session transport, not the configured transport preference.
+    pub transport: Option<String>,
+}
+
 /// Subscription usage info for the info widget
 #[derive(Debug, Default, Clone)]
 pub struct UsageInfo {
+    pub proxy: Option<ProxyUsageInfo>,
     /// Which provider this usage is for
     pub provider: UsageProvider,
     /// Primary subscription window label. OpenAI reports this dynamically.

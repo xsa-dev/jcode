@@ -11,54 +11,16 @@ pub(super) fn render_usage_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
         return Framed::default();
     };
     if info.provider == UsageProvider::Proxy {
-        let mut lines = vec![
-            Line::from(frame::dim(truncate_proxy_line(
-                info.primary_limit_label
-                    .as_deref()
-                    .unwrap_or("Status unknown"),
-                inner.width as usize,
-            ))),
-            Line::from(frame::dim(truncate_proxy_line(
-                info.secondary_limit_label
-                    .as_deref()
-                    .unwrap_or("Accounts unavailable"),
-                inner.width as usize,
-            ))),
-        ];
-        if info.account_hint.as_deref() == Some("Most-used account windows") {
-            for (label, ratio, reset) in [
-                (
-                    "5h max",
-                    info.five_hour,
-                    info.five_hour_resets_at.as_deref(),
-                ),
-                (
-                    "7d max",
-                    info.seven_day,
-                    info.seven_day_resets_at.as_deref(),
-                ),
-            ] {
-                if let Some(reset) = reset {
-                    let used = (ratio * 100.0).round().clamp(0.0, 100.0) as u8;
-                    let reset = crate::usage::format_reset_time(reset);
-                    lines.push(render_labeled_bar(
-                        label,
-                        used,
-                        100 - used,
-                        Some(&reset),
-                        inner.width,
-                        data.usage_display_used,
-                    ));
-                }
-            }
-        }
-        return Framed::body(lines)
-            .title(frame::label("CLIProxy"))
-            .footer(frame::dim(
-                info.account_hint
-                    .clone()
-                    .unwrap_or_else(|| "Quota unavailable".into()),
-            ));
+        return Framed::body(render_proxy_rows(
+            info,
+            inner.width,
+            data.usage_display_used,
+        ))
+        .title(frame::label("CLIProxy"))
+        .footer(frame::dim(truncate_proxy_line(
+            info.account_hint.as_deref().unwrap_or("Quota unavailable"),
+            inner.width as usize,
+        )));
     }
     if info.limit_reached {
         let label = info.provider.label();
@@ -188,6 +150,71 @@ pub(super) fn render_usage_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
     }
 }
 
+/// Keep proxy chrome identical in the card and compact /usage views.
+fn render_proxy_rows(info: &UsageInfo, width: u16, display_used: bool) -> Vec<Line<'static>> {
+    let proxy = info.proxy.as_ref();
+    let transport = proxy.and_then(|p| p.transport.as_deref());
+    let transport = match transport.map(str::trim) {
+        Some("https/sse") => "https/sse",
+        Some(value) if value.starts_with("websocket/") => "websocket",
+        Some("") | None => "transport unknown",
+        Some(value) => value,
+    };
+    let mut lines = vec![
+        Line::from(frame::dim(format!(
+            "{} · {transport}",
+            info.primary_limit_label
+                .as_deref()
+                .unwrap_or("Status unknown")
+        ))),
+        Line::from(frame::dim(
+            info.secondary_limit_label
+                .clone()
+                .unwrap_or_else(|| "Accounts unavailable".into()),
+        )),
+    ];
+    let quota = proxy.and_then(|p| p.quota.as_ref());
+    for (label, ratio, reset) in [
+        (
+            "5h max",
+            quota.and_then(|q| q.five_hour),
+            quota.and_then(|q| q.five_hour_resets_at.as_deref()),
+        ),
+        (
+            "7d max",
+            quota.and_then(|q| q.seven_day),
+            quota.and_then(|q| q.seven_day_resets_at.as_deref()),
+        ),
+    ] {
+        let ratio = ratio.filter(|v| v.is_finite() && (0.0..=1.0).contains(v));
+        if let Some(ratio) = ratio.filter(|_| quota.is_some_and(|q| !q.stale)) {
+            let used = (ratio * 100.0).round().clamp(0.0, 100.0) as u8;
+            let reset = reset.map(crate::usage::format_reset_time);
+            lines.push(render_labeled_bar(
+                label,
+                used,
+                100 - used,
+                reset.as_deref(),
+                width,
+                display_used,
+            ));
+        } else {
+            let state = if quota.is_some_and(|q| q.stale) {
+                "stale"
+            } else {
+                "unavailable"
+            };
+            lines.push(Line::from(frame::dim(format!("{label} {state}"))));
+        }
+    }
+    lines
+        .into_iter()
+        .map(|line| {
+            jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, usize::from(width))
+        })
+        .collect()
+}
+
 /// Masked account email on the bottom-right border. The top border already
 /// holds the provider title, and the usual ~29-column widget cannot fit both;
 /// the lone footer slot truncates with an ellipsis instead of wrapping.
@@ -238,6 +265,9 @@ pub(super) fn render_usage_compact(
     width: u16,
     usage_display_used: bool,
 ) -> Vec<Line<'static>> {
+    if info.provider == UsageProvider::Proxy {
+        return render_proxy_rows(info, width, usage_display_used);
+    }
     if info.limit_reached {
         return vec![usage_limit_reached_line()];
     }
@@ -802,6 +832,78 @@ fn truncate_proxy_line(text: &str, width: usize) -> String {
 #[cfg(test)]
 mod proxy_tests {
     use super::*;
+
+    #[test]
+    fn proxy_windows_are_independent_of_each_other_and_reset_timestamps() {
+        for (five_hour, seven_day) in [
+            (Some(0.25), None),
+            (None, Some(0.5)),
+            (Some(0.0), Some(1.0)),
+            (None, None),
+        ] {
+            let info = UsageInfo {
+                provider: UsageProvider::Proxy,
+                available: true,
+                proxy: Some(super::super::ProxyUsageInfo {
+                    quota: Some(crate::cliproxy_usage::ProxyQuota {
+                        five_hour,
+                        seven_day,
+                        ..Default::default()
+                    }),
+                    transport: Some("https/sse".into()),
+                }),
+                ..Default::default()
+            };
+            let rows = render_usage_compact(&info, 80, true);
+            assert!(rows[0].to_string().contains("https/sse"));
+            for (row, value) in rows[2..].iter().zip([five_hour, seven_day]) {
+                let text = row.to_string();
+                match value {
+                    Some(value) => assert!(
+                        text.contains(&format!("{}% used", (value * 100.0) as u8)),
+                        "{text}"
+                    ),
+                    None => {
+                        assert!(text.contains("unavailable"), "{text}");
+                        assert!(!text.contains('%'), "{text}");
+                    }
+                }
+            }
+            for width in [0, 1, 4, 7, 10, 15, 20, 29] {
+                let rows = render_usage_compact(&info, width, false);
+                assert_eq!(rows.len(), 4);
+                assert!(rows.iter().all(|row| row.width() <= usize::from(width)));
+            }
+        }
+    }
+
+    #[test]
+    fn proxy_stale_or_invalid_quota_does_not_claim_zero_usage() {
+        for (stale, ratio) in [(true, 0.4), (false, f32::NAN), (false, -0.1)] {
+            let info = UsageInfo {
+                provider: UsageProvider::Proxy,
+                primary_limit_label: Some("Offline · stale · 17 models".into()),
+                proxy: Some(super::super::ProxyUsageInfo {
+                    quota: Some(crate::cliproxy_usage::ProxyQuota {
+                        five_hour: Some(ratio),
+                        seven_day: Some(ratio),
+                        stale,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let rows = render_usage_compact(&info, 80, true);
+            assert!(rows[0].to_string().contains("Offline · stale"));
+            assert!(rows[0].to_string().contains("transport unknown"));
+            for row in &rows[2..] {
+                let text = row.to_string();
+                assert!(text.contains(if stale { "stale" } else { "unavailable" }));
+                assert!(!text.contains('%'));
+            }
+        }
+    }
     #[test]
     fn proxy_quota_reuses_standard_bars_without_claiming_fleet_exhaustion() {
         for width in [20, 29, 40] {
@@ -811,10 +913,16 @@ mod proxy_tests {
                     available: true,
                     primary_limit_label: Some("Online · 17 models".into()),
                     secondary_limit_label: Some("4 accounts · 0 disabled".into()),
-                    five_hour: 1.0,
-                    five_hour_resets_at: Some("2026-12-08T00:44:13Z".into()),
-                    seven_day: 0.5,
-                    seven_day_resets_at: Some("2026-12-12T10:15:14Z".into()),
+                    proxy: Some(super::super::ProxyUsageInfo {
+                        quota: Some(crate::cliproxy_usage::ProxyQuota {
+                            five_hour: Some(1.0),
+                            five_hour_resets_at: Some("2026-12-08T00:44:13Z".into()),
+                            seven_day: Some(0.5),
+                            seven_day_resets_at: Some("2026-12-12T10:15:14Z".into()),
+                            ..Default::default()
+                        }),
+                        transport: Some("websocket/persistent-reuse".into()),
+                    }),
                     account_hint: Some("Most-used account windows".into()),
                     ..Default::default()
                 }),
