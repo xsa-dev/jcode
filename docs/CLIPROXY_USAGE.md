@@ -1,5 +1,44 @@
 # CLIProxy local status in the usage widget
 
+## Responses WebSocket transport
+
+A named `openai-compatible` profile uses HTTP Chat Completions by default.
+Enabling `"websockets": true` in CLIProxy's Codex account files does not turn
+that client connection into a WebSocket. Opt into the Responses API in Jcode:
+
+```toml
+[provider]
+openai_transport = "websocket" # use "auto" to allow HTTPS fallback
+
+[providers.cxyrs]
+type = "openai-compatible"
+api = "responses"
+base_url = "http://127.0.0.1:8317/v1"
+auth = "bearer"
+api_key_env = "OPENAI_COMPAT_API_KEY"
+env_file = "openai-compatible.env"
+default_model = "your-model-id"
+requires_api_key = true
+model_catalog = true
+```
+
+Keep the client key in the configured environment file, not in this example or
+in diagnostic output. The profile keeps its own name, credentials, endpoint and
+model catalog. It does not redirect the built-in OpenAI provider.
+
+There are two separate connections: Jcode to CLIProxy and CLIProxy to OpenAI.
+For WebSocket transport on both, the Jcode profile must use Responses and each
+eligible CLIProxy Codex account must enable `websockets`. A proxy log entry for
+`101 GET /v1/responses` proves the client WebSocket upgrade. A successful response
+and a subsequent `previous_response_id` continuation test the usable response
+chain. An ordinary `200 POST /v1/chat/completions` proves neither.
+
+Existing sessions may retain the provider instance created before the setting
+changed. Recreate that route or resume after installing/reloading the new build
+before checking the connection.
+
+## Usage widget
+
 When the selected named OpenAI-compatible provider points to the configured local
 CLIProxy instance, Jcode can show proxy status instead of a misleading API-dollar
 usage total. Status is collected by the daemon, not by the rendering client.
