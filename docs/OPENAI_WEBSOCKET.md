@@ -11,7 +11,10 @@ OpenAI-Beta: responses_websockets=2026-02-06
 This selects the WebSocket v2 protocol. It is not a `/v2/responses` endpoint.
 API-key requests use `/v1/responses` (or the configured Responses API base).
 ChatGPT/Codex OAuth requests use the subscription Responses backend. Custom
-Chat Completions providers are unaffected.
+Chat Completions providers are unaffected unless their named profile explicitly
+sets `api = "responses"`. Such profiles reuse the native Responses transport
+with their own endpoint and credentials. See [CLIProxy configuration](CLIPROXY_USAGE.md#responses-websocket-transport)
+for a local proxy example and connection verification.
 
 ## What prewarming does
 
