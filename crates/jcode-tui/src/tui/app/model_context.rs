@@ -1512,13 +1512,14 @@ impl App {
     }
 
     pub(super) fn handle_usage_report(&mut self, results: Vec<crate::usage::ProviderUsage>) {
+        self.usage_report_results = results.clone();
         self.usage_report_refreshing = false;
         crate::tui::ui::prepare::invalidate_header_prep_cache();
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&results);
         let cards = self.usage_cards(&shown, false, results.len(), results.len(), false);
         self.replace_usage_cards(cards);
-        if results.is_empty() {
+        if results.is_empty() && self.proxy_usage_cards().is_empty() {
             self.set_status_notice("Usage → no connected providers");
         } else {
             self.set_status_notice("Usage → updated");
@@ -1529,6 +1530,7 @@ impl App {
         &mut self,
         progress: crate::usage::ProviderUsageProgress,
     ) {
+        self.usage_report_results = progress.results.clone();
         self.usage_report_refreshing = !progress.done;
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&progress.results);
@@ -1542,7 +1544,7 @@ impl App {
         self.replace_usage_cards(cards);
 
         if progress.done {
-            if progress.results.is_empty() {
+            if progress.results.is_empty() && self.proxy_usage_cards().is_empty() {
                 self.set_status_notice("Usage → no connected providers");
             } else {
                 self.set_status_notice("Usage → updated");
@@ -1659,6 +1661,7 @@ impl App {
     ) -> Vec<(String, String)> {
         let title = self.usage_status_title();
         let mut cards = Vec::new();
+        let proxy_cards = self.proxy_usage_cards();
         if refreshing {
             let status = if total > 0 {
                 format!("refreshing {}/{}", completed.min(total), total)
@@ -1671,7 +1674,7 @@ impl App {
                 "Checking connected provider limits…"
             };
             cards.push((title, format!("*busy\t{status}\n- {note}")));
-        } else if shown.is_empty() {
+        } else if shown.is_empty() && proxy_cards.is_empty() {
             let content = match &self.usage_provider_filter {
                 Some(filter) => format!(
                     "*none\tno match\n- No connected provider matches \"{filter}\".\n- Run `/usage` to see every connected provider."
@@ -1686,7 +1689,151 @@ impl App {
                 Self::format_usage_provider_card(provider),
             )
         }));
+        cards.extend(proxy_cards);
         cards
+    }
+
+    /// Daemon snapshot events update an existing report, never open one on their own.
+    pub(super) fn refresh_proxy_usage_report(&mut self) {
+        if !self
+            .display_messages
+            .iter()
+            .any(|message| message.role == "usage" && message.content.starts_with('*'))
+        {
+            return;
+        }
+        let shown = self.filter_usage_reports(&self.usage_report_results);
+        let cards = self.usage_cards(&shown, self.usage_report_refreshing, 0, 0, false);
+        self.replace_usage_cards(cards);
+    }
+
+    pub(super) fn proxy_usage_filter_only(&self) -> bool {
+        self.usage_provider_filter.as_deref().is_some_and(|filter| {
+            crate::cliproxy_usage::snapshots().iter().any(|snapshot| {
+                filter.eq_ignore_ascii_case(&snapshot.profile)
+                    || filter.eq_ignore_ascii_case("cliproxy")
+                    || filter.eq_ignore_ascii_case("proxy")
+            })
+        })
+    }
+
+    fn proxy_usage_cards(&self) -> Vec<(String, String)> {
+        let active_profile = if self.is_remote {
+            self.remote_provider_name.clone()
+        } else {
+            std::env::var("JCODE_NAMED_PROVIDER_PROFILE").ok()
+        };
+        crate::cliproxy_usage::snapshots()
+            .iter()
+            .filter_map(|snapshot| {
+                let title = format!("CLIProxy · {}", snapshot.profile);
+                if self
+                    .usage_provider_filter
+                    .as_deref()
+                    .is_some_and(|filter| !usage_provider_matches(&title, filter))
+                {
+                    return None;
+                }
+                let observed_transport = active_profile
+                    .as_deref()
+                    .filter(|profile| profile.eq_ignore_ascii_case(&snapshot.profile))
+                    .and(self.connection_type.as_deref());
+                Some((
+                    title,
+                    Self::format_proxy_usage_card(snapshot, observed_transport),
+                ))
+            })
+            .collect()
+    }
+
+    fn format_proxy_usage_card(
+        snapshot: &crate::cliproxy_usage::ProxyUsage,
+        transport: Option<&str>,
+    ) -> String {
+        let clean = |text: &str| text.replace(['\t', '\n', '\r'], " ");
+        let age = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .saturating_sub(snapshot.checked_at);
+        let stale = age > 90;
+        let status = match (snapshot.online, stale) {
+            (false, true) => "offline · stale",
+            (false, false) => "offline",
+            (true, true) => "stale",
+            (true, false) => "online",
+        };
+        let mut lines = vec![format!(
+            "*{}\t{status}",
+            if snapshot.online && !stale {
+                "ok"
+            } else {
+                "warn"
+            }
+        )];
+        for (label, value) in [
+            ("Models", snapshot.models),
+            ("Accounts", snapshot.accounts),
+            ("Disabled", snapshot.disabled),
+        ] {
+            lines.push(format!(
+                ": {label}\t{}",
+                value
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "unavailable".into())
+            ));
+        }
+        lines.push(format!(
+            ": Last transport\t{}",
+            transport
+                .map(clean)
+                .unwrap_or_else(|| "not observed".into())
+        ));
+        let quota = snapshot.quota.as_ref();
+        for (label, ratio, reset) in [
+            (
+                "5h max",
+                quota.and_then(|q| q.five_hour),
+                quota.and_then(|q| q.five_hour_resets_at.as_deref()),
+            ),
+            (
+                "7d max",
+                quota.and_then(|q| q.seven_day),
+                quota.and_then(|q| q.seven_day_resets_at.as_deref()),
+            ),
+        ] {
+            if let Some(ratio) = ratio.filter(|ratio| {
+                ratio.is_finite()
+                    && (0.0..=1.0).contains(ratio)
+                    && !stale
+                    && quota.is_some_and(|q| !q.stale)
+            }) {
+                lines.push(format!(
+                    "= {label}\t{:.0}%\t{}",
+                    ratio * 100.0,
+                    reset
+                        .map(crate::usage::format_reset_time)
+                        .unwrap_or_default()
+                ));
+            } else {
+                lines.push(format!(
+                    ": {label}\t{}",
+                    if stale || quota.is_some_and(|q| q.stale) {
+                        "stale"
+                    } else {
+                        "unavailable"
+                    }
+                ));
+            }
+        }
+        if let Some(error) = &snapshot.error {
+            lines.push(format!("! {}", clean(error)));
+        }
+        if let Some(error) = &snapshot.quota_error {
+            lines.push(format!("! {}", clean(error)));
+        }
+        lines.push("- Most-used account windows, not combined fleet usage".into());
+        lines.join("\n")
     }
 
     /// Card body for one provider, in the row protocol that

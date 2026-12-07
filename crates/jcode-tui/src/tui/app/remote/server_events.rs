@@ -2728,7 +2728,10 @@ fn handle_server_event_inner(
             true
         }
         ServerEvent::ProxyUsage { snapshots, .. } => {
-            if let Ok(values) = serde_json::from_value(snapshots) { crate::cliproxy_usage::set_remote(values); }
+            if let Ok(values) = serde_json::from_value(snapshots) {
+                crate::cliproxy_usage::set_remote(values);
+                app.refresh_proxy_usage_report();
+            }
             crate::tui::ui::prepare::invalidate_header_prep_cache();
             true
         }

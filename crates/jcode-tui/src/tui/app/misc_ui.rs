@@ -142,6 +142,16 @@ impl App {
     pub(super) fn request_usage_report(&mut self) {
         use crate::bus::{Bus, BusEvent};
 
+        // Proxy-only reports use authoritative daemon snapshots, not local
+        // OAuth credentials or loopback probes. Publishing the result also
+        // asks the remote event loop to refresh daemon account/proxy snapshots.
+        if self.proxy_usage_filter_only() {
+            let results = self.usage_report_results.clone();
+            self.handle_usage_report(results.clone());
+            Bus::global().publish(BusEvent::UsageReport(results));
+            return;
+        }
+
         if self.usage_report_refreshing {
             return;
         }

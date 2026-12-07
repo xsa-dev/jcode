@@ -1,6 +1,128 @@
 use super::*;
 
 #[test]
+fn test_proxy_usage_command_and_remote_snapshot_refresh() {
+    // Proxy snapshots are process-global. Exercise the real event path in a
+    // child harness so unrelated OAuth card tests never see this fixture.
+    const CHILD: &str = "JCODE_PROXY_USAGE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("test_proxy_usage_command_and_remote_snapshot_refresh")
+            .arg("--nocapture")
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_provider_name = Some("cxyrs".into());
+    app.connection_type = Some("https/sse".into());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _runtime_guard = runtime.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    let mut snapshot = crate::cliproxy_usage::ProxyUsage {
+        profile: "cxyrs".into(),
+        online: true,
+        models: Some(17),
+        accounts: Some(4),
+        disabled: Some(1),
+        checked_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+        quota: Some(crate::cliproxy_usage::ProxyQuota {
+            five_hour: Some(0.25),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    app.handle_server_event(
+        crate::protocol::ServerEvent::ProxyUsage {
+            id: 1,
+            snapshots: serde_json::to_value(vec![snapshot.clone()]).unwrap(),
+        },
+        &mut remote,
+    );
+    assert!(
+        app.display_messages.is_empty(),
+        "passive events must not open reports"
+    );
+    let mut refresh_events = crate::bus::Bus::global().subscribe();
+    assert!(commands::handle_usage_command(&mut app, "/usage cxyrs"));
+    assert!(
+        matches!(
+            refresh_events.try_recv(),
+            Ok(crate::bus::BusEvent::UsageReport(_))
+        ),
+        "proxy-only requests must signal the daemon refresh path"
+    );
+    assert!(
+        !app.usage_report_refreshing,
+        "proxy-only reports must not start OAuth probes"
+    );
+    let card = app.display_messages.last().unwrap();
+    assert_eq!(card.title.as_deref(), Some("CLIProxy · cxyrs"));
+    assert!(card.content.contains("= 5h max\t25%\t"), "{}", card.content);
+    assert!(card.content.contains(": 7d max\tunavailable"));
+    assert!(
+        card.content.contains(": Last transport\thttps/sse"),
+        "{}",
+        card.content
+    );
+    assert!(!card.content.contains("not connected"));
+    let before = app.display_messages.len();
+    snapshot.models = Some(19);
+    snapshot.quota.as_mut().unwrap().seven_day = Some(0.5);
+    app.handle_server_event(
+        crate::protocol::ServerEvent::ProxyUsage {
+            id: 2,
+            snapshots: serde_json::to_value(vec![snapshot.clone()]).unwrap(),
+        },
+        &mut remote,
+    );
+    assert_eq!(
+        app.display_messages.len(),
+        before,
+        "refresh must replace cards in place"
+    );
+    let content = &app.display_messages.last().unwrap().content;
+    assert!(content.contains(": Models\t19"));
+    assert!(content.contains("= 7d max\t50%\t"));
+    for width in [24, 40, 60, 100] {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 60)).unwrap();
+        terminal
+            .draw(|frame| crate::tui::ui::draw(frame, &app))
+            .unwrap();
+        let text = buffer_to_text(&terminal);
+        assert!(text.contains("CLIProxy"), "{width}: {text}");
+    }
+    snapshot.profile = "other".into();
+    snapshot.online = false;
+    snapshot.quota_error = Some("Quota monitor unreachable".into());
+    app.handle_server_event(
+        crate::protocol::ServerEvent::ProxyUsage {
+            id: 3,
+            snapshots: serde_json::to_value(vec![snapshot]).unwrap(),
+        },
+        &mut remote,
+    );
+    app.usage_provider_filter = None;
+    app.handle_usage_report(Vec::new());
+    let content = &app.display_messages.last().unwrap().content;
+    assert!(content.contains("offline"));
+    assert!(content.contains(": Last transport\tnot observed"));
+    assert!(content.contains("! Quota monitor unreachable"));
+}
+
+#[test]
 fn test_usage_card_reset_balances() {
     let mut app = create_test_app();
     for count in [0, 3] {
@@ -35,7 +157,10 @@ fn test_usage_card_reset_balances() {
         }]);
         let content = &app.display_messages().last().unwrap().content;
         assert!(
-            content.contains(&format!("Session resets\t{} available", u64::from(available))),
+            content.contains(&format!(
+                "Session resets\t{} available",
+                u64::from(available)
+            )),
             "{content}"
         );
         assert_eq!(content.contains("next in"), !available, "{content}");

@@ -1934,6 +1934,8 @@ pub struct App {
     usage_overlay: Option<RefCell<super::usage_overlay::UsageOverlay>>,
     /// Whether a usage refresh request is currently in flight.
     usage_report_refreshing: bool,
+    /// Last OAuth report, retained while daemon proxy snapshots update inline cards.
+    usage_report_results: Vec<crate::usage::ProviderUsage>,
     /// Provider query from `/usage <provider>`; None shows every provider.
     usage_provider_filter: Option<String>,
     usage_reset: usage_reset::ResetState,
