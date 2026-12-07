@@ -25,6 +25,10 @@ model_catalog = true
 Keep the client key in the configured environment file, not in this example or
 in diagnostic output. The profile keeps its own name, credentials, endpoint and
 model catalog. It does not redirect the built-in OpenAI provider.
+The Responses opt-in currently requires bearer authentication. Profiles with
+header/no authentication, extra custom headers, or `extra_body` are rejected
+rather than silently dropping their settings. Leave such profiles on Chat
+Completions until their Responses requirements are supported.
 
 There are two separate connections: Jcode to CLIProxy and CLIProxy to OpenAI.
 For WebSocket transport on both, the Jcode profile must use Responses and each
