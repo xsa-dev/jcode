@@ -1,5 +1,6 @@
 //! Read-only, bounded probes for explicitly configured local CLIProxy instances.
-//! No management credentials are read or sent. Auth files contribute counts only.
+//! Management keys stay local and are sent only to the explicitly matched loopback instance.
+//! Auth files contribute counts only. Quota snapshots use read-only GET requests.
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -18,6 +19,18 @@ pub struct ProxyUsage {
     pub disabled: Option<usize>,
     pub error: Option<String>,
     pub checked_at: u64,
+    #[serde(default)]
+    pub quota: Option<ProxyQuota>,
+}
+
+/// Conservative, most-constrained account windows, never summed across accounts.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ProxyQuota {
+    pub five_hour: Option<f32>,
+    pub five_hour_resets_at: Option<String>,
+    pub seven_day: Option<f32>,
+    pub seven_day_resets_at: Option<String>,
+    pub stale: bool,
 }
 
 static REMOTE: OnceLock<Mutex<Vec<ProxyUsage>>> = OnceLock::new();
@@ -73,6 +86,61 @@ fn account_counts(dir: &Path) -> Option<(usize, usize)> {
         disabled += usize::from(is_disabled);
     }
     Some((total, disabled))
+}
+
+fn management_key(path: &Path) -> Option<String> {
+    // Never use the bcrypt value from config.yaml as a credential.
+    let contents = std::fs::read_to_string(path).ok()?;
+    contents
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim().strip_prefix("export ").unwrap_or(line.trim());
+            let (name, value) = line.split_once('=')?;
+            (name.trim() == "CLIPROXY_MANAGEMENT_KEY")
+                .then(|| value.trim().trim_matches(['\'', '"']).to_owned())
+        })
+        .filter(|key| !key.is_empty() && !key.chars().any(char::is_control))
+        .last()
+}
+
+fn parse_quota(payload: &serde_json::Value) -> Option<ProxyQuota> {
+    let overview = payload
+        .get("overview")?
+        .as_array()?
+        .iter()
+        .find(|row| row["provider"] == "codex" && row["family"] == "gpt")?;
+    let windows = overview.get("windows")?.as_array()?;
+    let mut quota = ProxyQuota {
+        stale: payload["stale"].as_bool().unwrap_or(true)
+            || !payload["snapshot_complete"].as_bool().unwrap_or(false)
+            || overview["stale"].as_bool().unwrap_or(true),
+        ..Default::default()
+    };
+    for window in windows {
+        let Some(percent) = window["used_percent"]
+            .as_f64()
+            .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))
+        else {
+            continue;
+        };
+        let reset = window["reset_at"]
+            .as_str()
+            .filter(|v| chrono::DateTime::parse_from_rfc3339(v).is_ok())
+            .map(str::to_owned);
+        let ratio = percent as f32 / 100.0;
+        match window["name"].as_str() {
+            Some("five-hour") => {
+                quota.five_hour = Some(ratio);
+                quota.five_hour_resets_at = reset;
+            }
+            Some("weekly") => {
+                quota.seven_day = Some(ratio);
+                quota.seven_day_resets_at = reset;
+            }
+            _ => {}
+        }
+    }
+    (quota.five_hour.is_some() || quota.seven_day.is_some()).then_some(quota)
 }
 
 fn model_count(value: &serde_json::Value) -> Option<usize> {
@@ -187,6 +255,28 @@ pub async fn fetch() -> Vec<ProxyUsage> {
                 }
                 Err(_) => value.error = Some("Proxy unreachable".into()),
             }
+            if value.online {
+                if let Some(key) = management_key(&root.join("keys.env")) {
+                    let endpoint = profile
+                        .base_url
+                        .trim_end_matches('/')
+                        .trim_end_matches("/v1");
+                    if let Ok(response) = client
+                        .get(format!(
+                            "{endpoint}/v0/management/plugins/quota-monitor/data/accounts"
+                        ))
+                        .bearer_auth(key)
+                        .send()
+                        .await
+                    {
+                        if response.status().is_success() {
+                            if let Ok(payload) = response.json::<serde_json::Value>().await {
+                                value.quota = parse_quota(&payload);
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             value.error = Some("Probe unavailable".into());
         }
@@ -199,6 +289,32 @@ pub async fn fetch() -> Vec<ProxyUsage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quota_windows_are_conservative_and_unknown_is_not_zero() {
+        let payload = serde_json::json!({"stale":false,"snapshot_complete":true,"overview":[{"provider":"codex","family":"gpt","stale":false,"windows":[{"name":"five-hour","used_percent":100,"reset_at":"2026-12-08T00:44:13Z"},{"name":"weekly","used_percent":50,"reset_at":"2026-12-12T10:15:14Z"}]}]});
+        let quota = parse_quota(&payload).unwrap();
+        assert_eq!(quota.five_hour, Some(1.0));
+        assert_eq!(quota.seven_day, Some(0.5));
+        assert!(!quota.stale);
+        let mut unknown = payload.clone();
+        unknown["overview"][0]["windows"][0]["used_percent"] = serde_json::Value::Null;
+        let quota = parse_quota(&unknown).unwrap();
+        assert_eq!(quota.five_hour, None);
+        unknown["stale"] = true.into();
+        assert!(parse_quota(&unknown).unwrap().stale);
+        unknown["overview"][0]["windows"][1]["used_percent"] = 101.into();
+        assert!(parse_quota(&unknown).is_none());
+    }
+
+    #[test]
+    fn management_key_uses_explicit_name_and_never_config_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keys.env");
+        std::fs::write(&path, "# CLIPROXY_MANAGEMENT_KEY=comment\nCLIPROXY_CLIENT_KEY=client\nexport CLIPROXY_MANAGEMENT_KEY='management'\n").unwrap();
+        assert_eq!(management_key(&path).as_deref(), Some("management"));
+        assert!(management_key(&dir.path().join("missing")).is_none());
+    }
+
     #[test]
     fn explicit_local_endpoint_only() {
         let config: serde_yaml::Value = serde_yaml::from_str("port: 8317").unwrap();

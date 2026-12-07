@@ -11,7 +11,7 @@ pub(super) fn render_usage_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
         return Framed::default();
     };
     if info.provider == UsageProvider::Proxy {
-        return Framed::body(vec![
+        let mut lines = vec![
             Line::from(frame::dim(truncate_proxy_line(
                 info.primary_limit_label
                     .as_deref()
@@ -24,13 +24,41 @@ pub(super) fn render_usage_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
                     .unwrap_or("Accounts unavailable"),
                 inner.width as usize,
             ))),
-        ])
-        .title(frame::label("CLIProxy"))
-        .footer(frame::dim(
-            info.account_hint
-                .clone()
-                .unwrap_or_else(|| "Quota unavailable".into()),
-        ));
+        ];
+        if info.account_hint.as_deref() == Some("Most-used account windows") {
+            for (label, ratio, reset) in [
+                (
+                    "5h max",
+                    info.five_hour,
+                    info.five_hour_resets_at.as_deref(),
+                ),
+                (
+                    "7d max",
+                    info.seven_day,
+                    info.seven_day_resets_at.as_deref(),
+                ),
+            ] {
+                if let Some(reset) = reset {
+                    let used = (ratio * 100.0).round().clamp(0.0, 100.0) as u8;
+                    let reset = crate::usage::format_reset_time(reset);
+                    lines.push(render_labeled_bar(
+                        label,
+                        used,
+                        100 - used,
+                        Some(&reset),
+                        inner.width,
+                        data.usage_display_used,
+                    ));
+                }
+            }
+        }
+        return Framed::body(lines)
+            .title(frame::label("CLIProxy"))
+            .footer(frame::dim(
+                info.account_hint
+                    .clone()
+                    .unwrap_or_else(|| "Quota unavailable".into()),
+            ));
     }
     if info.limit_reached {
         let label = info.provider.label();
@@ -774,6 +802,40 @@ fn truncate_proxy_line(text: &str, width: usize) -> String {
 #[cfg(test)]
 mod proxy_tests {
     use super::*;
+    #[test]
+    fn proxy_quota_reuses_standard_bars_without_claiming_fleet_exhaustion() {
+        for width in [20, 29, 40] {
+            let data = InfoWidgetData {
+                usage_info: Some(UsageInfo {
+                    provider: UsageProvider::Proxy,
+                    available: true,
+                    primary_limit_label: Some("Online · 17 models".into()),
+                    secondary_limit_label: Some("4 accounts · 0 disabled".into()),
+                    five_hour: 1.0,
+                    five_hour_resets_at: Some("2026-12-08T00:44:13Z".into()),
+                    seven_day: 0.5,
+                    seven_day_resets_at: Some("2026-12-12T10:15:14Z".into()),
+                    account_hint: Some("Most-used account windows".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let framed = render_usage_widget(&data, Rect::new(0, 0, width, 10));
+            assert_eq!(framed.lines.len(), 4);
+            for line in &framed.lines {
+                assert!(line.width() <= width as usize, "{line:?}");
+            }
+            let text = framed
+                .all_lines()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("5h max") && text.contains("7d max"), "{text}");
+            assert!(!text.contains("limit reached"));
+        }
+    }
+
     #[test]
     fn proxy_rows_fit_narrow_unicode_widths() {
         for width in [0, 1, 20, 29, 40] {

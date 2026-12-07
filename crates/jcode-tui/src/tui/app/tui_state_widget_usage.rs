@@ -26,8 +26,18 @@ impl App {
             } else {
                 "Offline"
             };
+            let quota = snapshot.quota.as_ref();
+            let known_quota = quota.is_some_and(|q| !q.stale) && age <= 90;
             return Some(crate::tui::info_widget::UsageInfo {
                 provider: crate::tui::info_widget::UsageProvider::Proxy,
+                five_hour: quota.and_then(|q| q.five_hour).unwrap_or_default(),
+                five_hour_resets_at: known_quota
+                    .then(|| quota.and_then(|q| q.five_hour_resets_at.clone()))
+                    .flatten(),
+                seven_day: quota.and_then(|q| q.seven_day).unwrap_or_default(),
+                seven_day_resets_at: known_quota
+                    .then(|| quota.and_then(|q| q.seven_day_resets_at.clone()))
+                    .flatten(),
                 available: true,
                 primary_limit_label: Some(format!(
                     "{} · {}",
@@ -43,7 +53,11 @@ impl App {
                     }
                     _ => "Accounts unavailable".into(),
                 }),
-                account_hint: Some(if age > 90 {
+                account_hint: Some(if known_quota {
+                    "Most-used account windows".into()
+                } else if quota.is_some() {
+                    "Quota stale".into()
+                } else if age > 90 {
                     format!("Quota unavailable · {age}s old")
                 } else {
                     "Quota unavailable".into()
