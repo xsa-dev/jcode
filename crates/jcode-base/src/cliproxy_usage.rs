@@ -21,6 +21,9 @@ pub struct ProxyUsage {
     pub checked_at: u64,
     #[serde(default)]
     pub quota: Option<ProxyQuota>,
+    /// Fixed, credential-free reason the quota probe could not supply data.
+    #[serde(default)]
+    pub quota_error: Option<String>,
 }
 
 /// Conservative, most-constrained account windows, never summed across accounts.
@@ -154,6 +157,15 @@ fn model_count(value: &serde_json::Value) -> Option<usize> {
     Some(models.len())
 }
 
+fn quota_status_error(status: reqwest::StatusCode) -> &'static str {
+    match status.as_u16() {
+        401 | 403 => "Management authentication failed",
+        404 => "Quota monitor unavailable",
+        429 => "Quota monitor rate limited",
+        _ => "Quota request failed",
+    }
+}
+
 pub async fn fetch() -> Vec<ProxyUsage> {
     static CACHE: OnceLock<tokio::sync::Mutex<HashMap<String, (Instant, ProxyUsage)>>> =
         OnceLock::new();
@@ -261,7 +273,7 @@ pub async fn fetch() -> Vec<ProxyUsage> {
                         .base_url
                         .trim_end_matches('/')
                         .trim_end_matches("/v1");
-                    if let Ok(response) = client
+                    match client
                         .get(format!(
                             "{endpoint}/v0/management/plugins/quota-monitor/data/accounts"
                         ))
@@ -269,13 +281,27 @@ pub async fn fetch() -> Vec<ProxyUsage> {
                         .send()
                         .await
                     {
-                        if response.status().is_success() {
-                            if let Ok(payload) = response.json::<serde_json::Value>().await {
-                                value.quota = parse_quota(&payload);
+                        Ok(response) if response.status().is_success() => {
+                            value.quota = response
+                                .json::<serde_json::Value>()
+                                .await
+                                .ok()
+                                .as_ref()
+                                .and_then(parse_quota);
+                            if value.quota.is_none() {
+                                value.quota_error = Some("Quota data unavailable".into());
                             }
                         }
+                        Ok(response) => {
+                            value.quota_error = Some(quota_status_error(response.status()).into())
+                        }
+                        Err(_) => value.quota_error = Some("Quota monitor unreachable".into()),
                     }
+                } else {
+                    value.quota_error = Some("Management key unavailable".into());
                 }
+            } else {
+                value.quota_error = Some("Proxy offline".into());
             }
         } else {
             value.error = Some("Probe unavailable".into());
@@ -338,6 +364,35 @@ mod tests {
         for value in [serde_json::json!({}), serde_json::json!({"data":[{}]})] {
             assert_eq!(model_count(&value), None);
         }
+    }
+
+    #[test]
+    fn quota_errors_are_bounded_and_do_not_include_response_bodies() {
+        for (status, expected) in [
+            (401, "Management authentication failed"),
+            (403, "Management authentication failed"),
+            (404, "Quota monitor unavailable"),
+            (429, "Quota monitor rate limited"),
+            (500, "Quota request failed"),
+        ] {
+            assert_eq!(
+                quota_status_error(reqwest::StatusCode::from_u16(status).unwrap()),
+                expected
+            );
+        }
+        let legacy = serde_json::json!({"profile":"local","online":true,"endpoint":"http://127.0.0.1:8317/v1","models":2,"accounts":null,"disabled":null,"error":null,"checked_at":1});
+        let snapshot: ProxyUsage = serde_json::from_value(legacy).unwrap();
+        assert!(snapshot.quota_error.is_none());
+    }
+
+    #[test]
+    fn quota_percentages_do_not_require_reset_metadata() {
+        let payload = serde_json::json!({"stale":false,"snapshot_complete":true,"overview":[{"provider":"codex","family":"gpt","stale":false,"windows":[{"name":"five-hour","used_percent":25},{"name":"weekly","used_percent":null,"reset_at":"invalid"}]}]});
+        let quota = parse_quota(&payload).unwrap();
+        assert_eq!(quota.five_hour, Some(0.25));
+        assert!(quota.five_hour_resets_at.is_none());
+        assert!(quota.seven_day.is_none());
+        assert!(!quota.stale);
     }
     #[test]
     fn v8_and_account_roster_are_read_only_aggregates() {
