@@ -12,6 +12,21 @@ impl OpenAIProvider {
                 CHATGPT_WEB_MODEL,
             );
         }
+        if let Some((_, _, catalog)) = &self.configured {
+            anyhow::ensure!(!model.is_empty(), "Model must not be empty");
+            catalog.set_model(model)?;
+            let mut current = self
+                .model
+                .try_write()
+                .map_err(|_| anyhow::anyhow!("Model is in use"))?;
+            let changed = current.as_str() != model;
+            *current = catalog.model();
+            drop(current);
+            if changed {
+                self.clear_persistent_ws_try("named Responses model changed");
+            }
+            return Ok(());
+        }
         let scope = self.catalog_scope();
         if !is_chatgpt_web_model(model)
             && !jcode_base::provider::known_openai_model_ids_for_scope(&scope)

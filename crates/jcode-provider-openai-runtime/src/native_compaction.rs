@@ -39,6 +39,10 @@ impl OpenAIProvider {
             );
         }
 
+        anyhow::ensure!(
+            self.configured.is_none(),
+            "Named Responses native compaction is not supported"
+        );
         let access_token =
             openai_access_token(self.refresh_account_label(), &self.credentials).await?;
         let creds = self.credentials.read().await;

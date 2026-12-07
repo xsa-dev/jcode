@@ -4447,6 +4447,7 @@ dependencies = [
  "jcode-message-types",
  "jcode-provider-core",
  "jcode-provider-openai",
+ "jcode-provider-openrouter-runtime",
  "jcode-schema-dialect",
  "reqwest 0.12.28",
  "rustls",

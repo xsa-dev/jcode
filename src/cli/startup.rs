@@ -253,6 +253,15 @@ pub fn register_external_provider_runtimes() {
             OpenRouterRuntimeSpec::CompatibleProfile(profile) => std::sync::Arc::new(
                 OpenRouterProvider::new_openai_compatible_profile_runtime(profile)?,
             ),
+            OpenRouterRuntimeSpec::NamedProfile { name, config }
+                if config.api.as_deref() == Some("responses") =>
+            {
+                std::sync::Arc::new(
+                    jcode_provider_openai_runtime::OpenAIProvider::new_named_responses(
+                        &name, &config,
+                    )?,
+                )
+            }
             OpenRouterRuntimeSpec::NamedProfile { name, config } => std::sync::Arc::new(
                 OpenRouterProvider::new_named_openai_compatible(&name, &config)?,
             ),

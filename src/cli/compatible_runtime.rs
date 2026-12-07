@@ -65,6 +65,14 @@ pub(super) async fn init_compatible_runtime(
             .providers
             .get(&profile_name)
             .ok_or_else(|| anyhow::anyhow!("Unknown provider profile '{}'", profile_name))?;
+        if profile.api.as_deref() == Some("responses") {
+            return Ok(Arc::new(
+                jcode_provider_openai_runtime::OpenAIProvider::new_named_responses(
+                    &profile_name,
+                    profile,
+                )?,
+            ));
+        }
         Ok(Arc::new(
             jcode_provider_openrouter_runtime::OpenRouterProvider::new_named_openai_compatible(
                 &profile_name,

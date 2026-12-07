@@ -57,6 +57,10 @@ impl Provider for OpenAIProvider {
     }
 
     fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
+        anyhow::ensure!(
+            self.configured.is_none(),
+            "Named Responses cannot bind OpenAI OAuth accounts"
+        );
         let selected = label
             .map(jcode_base::auth::codex::load_credentials_for_account)
             .transpose()?;
@@ -339,6 +343,7 @@ impl Provider for OpenAIProvider {
         let model_for_transport = model_id.clone();
         let client = self.client.clone();
         let panic_tx = tx.clone();
+        let configured_base = self.configured.as_ref().map(|(_, base, _)| base.clone());
 
         tokio::spawn(async move {
             let stream_task = async move {
@@ -830,7 +835,13 @@ impl Provider for OpenAIProvider {
             // Transport waits observe consumer closure. Do not cancel this
             // entire future: an OAuth refresh must finish its rotated-token
             // persistence and in-memory commit even if its consumer leaves.
-            let result = AssertUnwindSafe(stream_task).catch_unwind().await;
+            let result = if let Some(base) = configured_base {
+                CONFIGURED_RESPONSES_BASE
+                    .scope(base, AssertUnwindSafe(stream_task).catch_unwind())
+                    .await
+            } else {
+                AssertUnwindSafe(stream_task).catch_unwind().await
+            };
 
             if let Err(panic_payload) = result {
                 let msg = if let Some(text) = panic_payload.downcast_ref::<&str>() {
@@ -856,8 +867,28 @@ impl Provider for OpenAIProvider {
         Ok(Box::pin(ReceiverStream::new(rx)))
     }
 
+    fn display_name(&self) -> String {
+        self.configured
+            .as_ref()
+            .map(|(_, _, catalog)| catalog.display_name())
+            .unwrap_or_else(|| "openai".to_owned())
+    }
+
+    fn runtime_display_name(&self) -> String {
+        self.display_name()
+    }
+
+    fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
+        self.configured
+            .as_ref()
+            .and_then(|(_, _, catalog)| catalog.direct_openai_compatible_route_parts())
+    }
+
     fn name(&self) -> &str {
-        "openai"
+        self.configured
+            .as_ref()
+            .map(|(name, _, _)| name.as_str())
+            .unwrap_or("openai")
     }
 
     fn on_auth_changed(&self) {
@@ -886,6 +917,9 @@ impl Provider for OpenAIProvider {
     }
 
     fn available_models(&self) -> Vec<&'static str> {
+        if let Some((_, _, catalog)) = &self.configured {
+            return catalog.available_models();
+        }
         if self.is_browser_only() {
             return vec![CHATGPT_WEB_MODEL];
         }
@@ -893,6 +927,9 @@ impl Provider for OpenAIProvider {
     }
 
     fn available_models_for_switching(&self) -> Vec<String> {
+        if let Some((_, _, catalog)) = &self.configured {
+            return catalog.available_models_for_switching();
+        }
         if self.is_browser_only() {
             return vec![CHATGPT_WEB_MODEL.to_string()];
         }
@@ -939,7 +976,34 @@ impl Provider for OpenAIProvider {
             && !tiers.contains_key(jcode_provider_core::model_id::slash_base(&model))
     }
 
+    fn model_routes(&self) -> Vec<jcode_provider_core::ModelRoute> {
+        self.configured
+            .as_ref()
+            .map(|(_, _, catalog)| catalog.model_routes())
+            .unwrap_or_default()
+    }
+
+    async fn refresh_model_catalog(
+        &self,
+    ) -> Result<jcode_provider_core::ModelCatalogRefreshSummary> {
+        if let Some((_, _, catalog)) = &self.configured {
+            return catalog.refresh_model_catalog().await;
+        }
+        let before_models = self.available_models_display();
+        let before_routes = self.model_routes();
+        self.prefetch_model_catalog().await?;
+        Ok(jcode_provider_core::summarize_model_catalog_refresh(
+            before_models,
+            self.available_models_display(),
+            before_routes,
+            self.model_routes(),
+        ))
+    }
+
     async fn prefetch_models(&self) -> Result<()> {
+        if let Some((_, _, catalog)) = &self.configured {
+            return catalog.prefetch_models().await;
+        }
         self.prefetch_model_catalog().await
     }
 
@@ -1130,7 +1194,8 @@ impl Provider for OpenAIProvider {
     }
 
     fn uses_jcode_compaction(&self) -> bool {
-        is_chatgpt_web_model(&self.model())
+        self.configured.is_some()
+            || is_chatgpt_web_model(&self.model())
             || self.native_compaction_mode != OpenAINativeCompactionMode::Auto
     }
 
@@ -1149,6 +1214,9 @@ impl Provider for OpenAIProvider {
     }
 
     fn context_window(&self) -> usize {
+        if let Some((_, _, catalog)) = &self.configured {
+            return catalog.context_window();
+        }
         let model = self.model();
         jcode_provider_core::context_limit_for_model_with_provider(&model, Some(self.name()))
             .unwrap_or(jcode_provider_core::DEFAULT_CONTEXT_LIMIT)
@@ -1178,6 +1246,10 @@ impl Provider for OpenAIProvider {
                 expires_at: None,
             });
         Arc::new(OpenAIProvider {
+            configured: self
+                .configured
+                .as_ref()
+                .map(|(name, base, catalog)| (name.clone(), base.clone(), catalog.fork())),
             client: self.client.clone(),
             credentials: Arc::new(RwLock::new(credentials)),
             credential_mode: Arc::new(RwLock::new(mode)),

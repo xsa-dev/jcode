@@ -686,7 +686,14 @@ fn spawn_persistent_ws_keepalive_with_interval(
     })
 }
 
+// Scoped to the foreground stream future, including HTTPS recovery and WS
+// continuation. Never exported to process environment or inherited by other tasks.
+tokio::task_local! {
+    static CONFIGURED_RESPONSES_BASE: String;
+}
+
 pub struct OpenAIProvider {
+    configured: Option<(String, String, Arc<dyn Provider>)>,
     client: Client,
     credentials: Arc<RwLock<CodexCredentials>>,
     credential_mode: Arc<RwLock<OpenAICredentialMode>>,
@@ -740,6 +747,74 @@ impl OpenAIProvider {
         configured: Option<&'a str>,
     ) -> Option<&'a str> {
         jcode_base::provider::openai::effective_prompt_cache_retention(model_id, configured)
+    }
+
+    /// Native Responses transport with the named compatible catalog and identity.
+    /// Only bearer auth is currently supported. Other modes fail closed.
+    pub fn new_named_responses(
+        name: &str,
+        profile: &jcode_base::config::NamedProviderConfig,
+    ) -> Result<Self> {
+        use jcode_base::config::{NamedProviderAuth, NamedProviderType};
+        anyhow::ensure!(
+            profile.provider_type == NamedProviderType::OpenAiCompatible,
+            "Responses requires type=openai-compatible"
+        );
+        anyhow::ensure!(
+            profile.auth == NamedProviderAuth::Bearer,
+            "Responses currently requires auth=bearer"
+        );
+        anyhow::ensure!(
+            profile.headers.is_empty() && profile.extra_body.is_none(),
+            "Responses does not yet support custom headers or extra_body"
+        );
+        let base = profile
+            .base_url
+            .trim()
+            .trim_end_matches('/')
+            .trim_end_matches("/responses")
+            .to_string();
+        let url = reqwest::Url::parse(&base)?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "Invalid Responses base_url"
+        );
+        let catalog: Arc<dyn Provider> = Arc::new(
+            jcode_provider_openrouter_runtime::OpenRouterProvider::new_named_openai_compatible(
+                name, profile,
+            )?,
+        );
+        let key = profile
+            .api_key_env
+            .as_deref()
+            .and_then(|env| match profile.env_file.as_deref() {
+                Some(file) => {
+                    jcode_base::provider_catalog::load_api_key_from_env_or_config(env, file)
+                }
+                None => std::env::var(env).ok(),
+            })
+            .or_else(|| profile.api_key.clone())
+            .filter(|key| !key.trim().is_empty())
+            .context("Named Responses bearer key is missing")?;
+        let credentials = CodexCredentials {
+            access_token: key,
+            refresh_token: String::new(),
+            id_token: None,
+            account_id: None,
+            expires_at: None,
+        };
+        // Browser-only construction bypasses global OpenAI credential mode overrides.
+        let mut provider = Self::new_inner(credentials, true);
+        provider.browser_only.store(false, AtomicOrdering::Release);
+        *provider.credential_mode.try_write().unwrap() = OpenAICredentialMode::ApiKey;
+        *provider.model.try_write().unwrap() = catalog.model();
+        provider.configured = Some((name.to_owned(), base, catalog));
+        provider.websocket_cooldowns = Arc::new(RwLock::new(HashMap::new()));
+        provider.websocket_failure_streaks = Arc::new(RwLock::new(HashMap::new()));
+        Ok(provider)
     }
 
     pub fn new(credentials: CodexCredentials) -> Self {
@@ -848,6 +923,7 @@ impl OpenAIProvider {
                 .unwrap_or_default();
 
         let provider = Self {
+            configured: None,
             client: jcode_provider_core::shared_http_client(),
             credentials: Arc::new(RwLock::new(credentials)),
             credential_mode: Arc::new(RwLock::new(credential_mode)),
@@ -893,11 +969,17 @@ impl OpenAIProvider {
     }
 
     fn refresh_account_label(&self) -> Option<String> {
+        if self.configured.is_some() {
+            return None;
+        }
         self.oauth_account_label()
             .or_else(jcode_base::auth::codex::active_account_label)
     }
 
     pub(crate) fn reload_credentials_now(&self) {
+        if self.configured.is_some() {
+            return;
+        }
         let mode = self
             .credential_mode
             .try_read()
@@ -923,6 +1005,10 @@ impl OpenAIProvider {
     }
 
     pub(crate) fn set_credential_mode(&self, mode: OpenAICredentialMode) -> Result<()> {
+        anyhow::ensure!(
+            self.configured.is_none(),
+            "Named Responses credentials cannot use global OpenAI account switching"
+        );
         let credentials = self.load_selected_credentials(mode)?;
         match self.credentials.try_write() {
             Ok(mut guard) => {
@@ -1217,7 +1303,9 @@ impl OpenAIProvider {
         &self,
         context_window: usize,
     ) -> Option<usize> {
-        if self.native_compaction_mode != OpenAINativeCompactionMode::Auto {
+        if self.configured.is_some()
+            || self.native_compaction_mode != OpenAINativeCompactionMode::Auto
+        {
             return None;
         }
         Some(
@@ -1298,6 +1386,9 @@ impl OpenAIProvider {
     }
 
     fn responses_url(credentials: &CodexCredentials) -> String {
+        if let Ok(base) = CONFIGURED_RESPONSES_BASE.try_with(Clone::clone) {
+            return format!("{}/responses", base);
+        }
         let base = if Self::is_chatgpt_mode(credentials) {
             // ChatGPT/Codex OAuth backend is fixed; a custom base only applies
             // to API-key usage of the native Responses API.
@@ -1335,6 +1426,9 @@ impl OpenAIProvider {
 
     async fn model_id(&self) -> String {
         let current = self.model.read().await.clone();
+        if self.configured.is_some() {
+            return current;
+        }
         let scope = self.catalog_scope_async().await;
         let availability = jcode_base::provider::model_availability_for_scope(&scope, &current);
 
@@ -1471,3 +1565,6 @@ mod tests;
 
 #[cfg(test)]
 mod account_binding_tests;
+
+#[cfg(test)]
+mod named_responses_tests;
