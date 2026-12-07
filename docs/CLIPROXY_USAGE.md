@@ -29,6 +29,10 @@ The Responses opt-in currently requires bearer authentication. Profiles with
 header/no authentication, extra custom headers, or `extra_body` are rejected
 rather than silently dropping their settings. Leave such profiles on Chat
 Completions until their Responses requirements are supported.
+Persistent response-chain reuse is supported, including tool-result turns.
+Speculative prewarming and native `/responses/compact` are not enabled for
+named Responses profiles. Automatic native compaction is skipped and an
+explicit native-compaction request returns an unsupported-operation error.
 
 There are two separate connections: Jcode to CLIProxy and CLIProxy to OpenAI.
 For WebSocket transport on both, the Jcode profile must use Responses and each
