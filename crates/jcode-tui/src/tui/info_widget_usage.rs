@@ -10,6 +10,28 @@ pub(super) fn render_usage_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
     let Some(info) = &data.usage_info else {
         return Framed::default();
     };
+    if info.provider == UsageProvider::Proxy {
+        return Framed::body(vec![
+            Line::from(frame::dim(truncate_proxy_line(
+                info.primary_limit_label
+                    .as_deref()
+                    .unwrap_or("Status unknown"),
+                inner.width as usize,
+            ))),
+            Line::from(frame::dim(truncate_proxy_line(
+                info.secondary_limit_label
+                    .as_deref()
+                    .unwrap_or("Accounts unavailable"),
+                inner.width as usize,
+            ))),
+        ])
+        .title(frame::label("CLIProxy"))
+        .footer(frame::dim(
+            info.account_hint
+                .clone()
+                .unwrap_or_else(|| "Quota unavailable".into()),
+        ));
+    }
     if info.limit_reached {
         let label = info.provider.label();
         let title = if label.is_empty() {
@@ -728,5 +750,43 @@ fn format_tokens(tokens: u64) -> String {
         format!("{:.1}K", tokens as f64 / 1_000.0)
     } else {
         format!("{}", tokens)
+    }
+}
+
+fn truncate_proxy_line(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut result = String::new();
+    for c in text.chars() {
+        if result.width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) + 1 > width {
+            break;
+        }
+        result.push(c);
+    }
+    result.push('…');
+    result
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+    #[test]
+    fn proxy_rows_fit_narrow_unicode_widths() {
+        for width in [0, 1, 20, 29, 40] {
+            for row in [
+                "Online · 17 models",
+                "4 accounts · 0 disabled",
+                "Quota unavailable · 120s old",
+                "測試 account status",
+            ] {
+                let line = truncate_proxy_line(row, width);
+                assert!(line.width() <= width);
+                assert!(!line.contains('\n'));
+            }
+        }
     }
 }

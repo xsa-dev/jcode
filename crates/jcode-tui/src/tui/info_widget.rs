@@ -341,6 +341,7 @@ pub enum UsageProvider {
     CostBased,
     /// GitHub Copilot (shows session token counts, no cost)
     Copilot,
+    Proxy,
 }
 
 impl UsageProvider {
@@ -351,6 +352,7 @@ impl UsageProvider {
             UsageProvider::OpenAI => "OpenAI",
             UsageProvider::CostBased => "",
             UsageProvider::Copilot => "Copilot",
+            UsageProvider::Proxy => "CLIProxy",
         }
     }
 }

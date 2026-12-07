@@ -41,12 +41,12 @@ mod account_usage_tests {
 
     #[test]
     fn account_usage_roundtrips_as_lightweight_control() {
-        let request = Request::AccountUsage { id: 71 };
+        let request = Request::AccountUsage { id: 71, proxy: false };
         assert!(request.is_lightweight_control_request());
         assert_eq!(request.id(), 71);
         let decoded: Request =
             serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
-        assert!(matches!(decoded, Request::AccountUsage { id: 71 }));
+        assert!(matches!(decoded, Request::AccountUsage { id: 71, proxy: false }));
         let snapshot = AccountUsageSnapshot {
             additional_windows: vec![AccountUsageWindow {
                 label: "Future model / month".into(),
@@ -134,6 +134,8 @@ pub enum ServerEvent {
         #[serde(default, skip_serializing_if = "is_false")]
         pushes: bool,
     },
+    #[serde(rename = "proxy_usage")]
+    ProxyUsage { id: u64, snapshots: serde_json::Value },
     #[serde(rename = "account_usage")]
     AccountUsage {
         id: u64,

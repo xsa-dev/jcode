@@ -170,6 +170,7 @@ fn handle_server_event_inner(
             | ServerEvent::SidePanelState { .. }
             | ServerEvent::Todos { .. }
             | ServerEvent::AccountUsage { .. }
+            | ServerEvent::ProxyUsage { .. }
             | ServerEvent::ModelUsageUpdated { .. }
             | ServerEvent::AvailableModelsUpdated { .. }
             | ServerEvent::MemoryActivity { .. }
@@ -2723,6 +2724,11 @@ fn handle_server_event_inner(
             // Same-model account acknowledgements change header identity too.
             // Clear cached header preparation and request a frame even when no
             // transcript announcement was added (including switch failures).
+            crate::tui::ui::prepare::invalidate_header_prep_cache();
+            true
+        }
+        ServerEvent::ProxyUsage { snapshots, .. } => {
+            if let Ok(values) = serde_json::from_value(snapshots) { crate::cliproxy_usage::set_remote(values); }
             crate::tui::ui::prepare::invalidate_header_prep_cache();
             true
         }

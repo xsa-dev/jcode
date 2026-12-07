@@ -8,6 +8,49 @@ impl App {
         route: WidgetRouteInfo,
         auth_method: crate::tui::info_widget::AuthMethod,
     ) -> Option<crate::tui::info_widget::UsageInfo> {
+        let profile = if route.is_remote {
+            self.remote_header_provider_name()
+        } else {
+            std::env::var("JCODE_NAMED_PROVIDER_PROFILE").ok()
+        };
+        if let Some(snapshot) = profile.as_deref().and_then(crate::cliproxy_usage::cached) {
+            let age = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+                .saturating_sub(snapshot.checked_at);
+            let status = if age > 90 {
+                "Stale"
+            } else if snapshot.online {
+                "Online"
+            } else {
+                "Offline"
+            };
+            return Some(crate::tui::info_widget::UsageInfo {
+                provider: crate::tui::info_widget::UsageProvider::Proxy,
+                available: true,
+                primary_limit_label: Some(format!(
+                    "{} · {}",
+                    status,
+                    snapshot
+                        .models
+                        .map(|n| format!("{n} models"))
+                        .unwrap_or_else(|| "models unknown".into())
+                )),
+                secondary_limit_label: Some(match (snapshot.accounts, snapshot.disabled) {
+                    (Some(total), Some(disabled)) => {
+                        format!("{total} accounts · {disabled} disabled")
+                    }
+                    _ => "Accounts unavailable".into(),
+                }),
+                account_hint: Some(if age > 90 {
+                    format!("Quota unavailable · {age}s old")
+                } else {
+                    "Quota unavailable".into()
+                }),
+                ..Default::default()
+            });
+        }
         let output_tps = if matches!(self.status, ProcessingStatus::Streaming) {
             self.compute_streaming_tps()
         } else {

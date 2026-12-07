@@ -80,6 +80,7 @@ pub(super) async fn process_turn_with_input(
 }
 
 pub(super) fn handle_tick(app: &mut App) -> bool {
+    crate::cliproxy_usage::poll_local();
     let reset_redraw = app.poll_usage_reset() | app.poll_cloud_job();
     app.expire_presumed_focus();
     crate::tui::window_visibility::poll(app.client_focused(), app.is_processing);

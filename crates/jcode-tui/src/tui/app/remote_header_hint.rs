@@ -77,6 +77,7 @@ impl App {
         // Before the first paint, never borrow local endpoint caches for a
         // daemon-owned connection. A local, generation-checked hint is optional.
         crate::usage::clear_remote_account_usage();
+        crate::cliproxy_usage::set_remote(Vec::new());
         if crate::tui::is_ssh_remote() {
             return;
         }

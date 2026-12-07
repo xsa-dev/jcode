@@ -355,3 +355,11 @@ mod tests {
         assert_eq!(refreshed.openai, first.openai);
     }
 }
+
+/// Separate opt-in response, never blocked by OAuth probes.
+pub(super) fn request_proxy(id: u64, tx: mpsc::UnboundedSender<ServerEvent>) {
+    tokio::spawn(async move {
+        let values = crate::cliproxy_usage::fetch().await;
+        let _ = tx.send(ServerEvent::ProxyUsage { id, snapshots: serde_json::to_value(values).unwrap_or_default() });
+    });
+}

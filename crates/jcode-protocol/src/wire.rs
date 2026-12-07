@@ -554,7 +554,7 @@ pub enum Request {
 
     /// Fetch daemon-owned OAuth account usage without acquiring the agent lock.
     #[serde(rename = "account_usage")]
-    AccountUsage { id: u64 },
+    AccountUsage { id: u64, #[serde(default)] proxy: bool },
 
     /// Switch active Anthropic account label on the server session.
     /// This keeps account overrides and provider credential caches in sync.

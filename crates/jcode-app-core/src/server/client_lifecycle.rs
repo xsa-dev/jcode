@@ -2189,7 +2189,10 @@ pub(super) async fn handle_client(
                 handle_switch_openai_account(id, label, &agent, &client_event_tx).await;
             }
 
-            Request::AccountUsage { id } => {
+            Request::AccountUsage { id, proxy } => {
+                if proxy {
+                    super::account_usage::request_proxy(id, client_event_tx.clone());
+                }
                 super::account_usage::request(id, client_event_tx.clone());
             }
 

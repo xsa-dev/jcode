@@ -855,7 +855,7 @@ impl RemoteConnection {
         self.last_account_usage_poll = Some(Instant::now());
         let id = self.next_request_id;
         self.next_request_id += 1;
-        self.send_request(Request::AccountUsage { id }).await
+        self.send_request(Request::AccountUsage { id, proxy: true }).await
     }
 
     /// Resume a specific session by ID
