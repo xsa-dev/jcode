@@ -40,6 +40,18 @@ mod account_usage_tests {
     use super::*;
 
     #[test]
+    fn proxy_usage_is_opt_in_for_legacy_clients() {
+        let legacy: Request = serde_json::from_str(r#"{"type":"account_usage","id":9}"#).unwrap();
+        assert!(matches!(legacy, Request::AccountUsage { id: 9, proxy: false }));
+        let modern: Request = serde_json::from_str(r#"{"type":"account_usage","id":9,"proxy":true}"#).unwrap();
+        assert!(matches!(modern, Request::AccountUsage { id: 9, proxy: true }));
+        let event = ServerEvent::ProxyUsage { id: 9, snapshots: serde_json::json!([]) };
+        let wire = serde_json::to_value(event).unwrap();
+        assert_eq!(wire["type"], "proxy_usage");
+        assert!(serde_json::from_value::<ServerEvent>(wire).is_ok());
+    }
+
+    #[test]
     fn account_usage_roundtrips_as_lightweight_control() {
         let request = Request::AccountUsage { id: 71, proxy: false };
         assert!(request.is_lightweight_control_request());
