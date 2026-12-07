@@ -496,6 +496,27 @@ impl App {
             .map_or(input, |(start, end)| &input[start..end]);
         let input = input.trim_start();
 
+        // Proxy names come from daemon snapshots, including over SSH. Never
+        // replace an exact custom filter with a fuzzy built-in provider match.
+        if input.to_ascii_lowercase().starts_with("/usage ") {
+            let mut candidates = vec![
+                ("/usage claude".into(), "Show Claude usage only"),
+                ("/usage openai".into(), "Show OpenAI (ChatGPT) usage only"),
+                ("/usage copilot".into(), "Show GitHub Copilot usage only"),
+                ("/usage cursor".into(), "Show Cursor usage only"),
+                ("/usage gemini".into(), "Show Google Gemini usage only"),
+                ("/usage antigravity".into(), "Show Antigravity usage only"),
+                ("/usage openrouter".into(), "Show OpenRouter usage only"),
+            ];
+            for snapshot in crate::cliproxy_usage::snapshots() {
+                let command = format!("/usage {}", snapshot.profile);
+                if !candidates.iter().any(|(name, _)| name == &command) {
+                    candidates.push((command, "Show CLIProxy profile usage"));
+                }
+            }
+            return self.rank_suggestions(input.trim_end(), candidates);
+        }
+
         if crate::tui::is_ssh_remote() {
             // Do not enumerate local account labels, projects, or goals while
             // completing a command intended for a different host.
@@ -546,21 +567,6 @@ impl App {
                 ));
             }
             return self.rank_suggestions(input.trim_end(), candidates);
-        }
-
-        if prefix.starts_with("/usage ") {
-            return self.rank_suggestions(
-                input.trim_end(),
-                vec![
-                    ("/usage claude".into(), "Show Claude usage only"),
-                    ("/usage openai".into(), "Show OpenAI (ChatGPT) usage only"),
-                    ("/usage copilot".into(), "Show GitHub Copilot usage only"),
-                    ("/usage cursor".into(), "Show Cursor usage only"),
-                    ("/usage gemini".into(), "Show Google Gemini usage only"),
-                    ("/usage antigravity".into(), "Show Antigravity usage only"),
-                    ("/usage openrouter".into(), "Show OpenRouter usage only"),
-                ],
-            );
         }
 
         if prefix.starts_with("/reset ") {

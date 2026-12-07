@@ -55,7 +55,23 @@ fn test_proxy_usage_command_and_remote_snapshot_refresh() {
         "passive events must not open reports"
     );
     let mut refresh_events = crate::bus::Bus::global().subscribe();
-    assert!(commands::handle_usage_command(&mut app, "/usage cxyrs"));
+    for ch in "/usage cxyrs".chars() {
+        app.handle_key(KeyCode::Char(ch), KeyModifiers::empty())
+            .unwrap();
+    }
+    assert_eq!(
+        app.command_suggestions()
+            .first()
+            .map(|(command, _)| command.as_str()),
+        Some("/usage cxyrs")
+    );
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
+    assert!(
+        app.input().is_empty(),
+        "Enter must submit the exact proxy filter, not replace it with cursor"
+    );
+    assert_eq!(app.usage_provider_filter.as_deref(), Some("cxyrs"));
     assert!(
         matches!(
             refresh_events.try_recv(),
