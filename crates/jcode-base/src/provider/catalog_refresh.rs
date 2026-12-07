@@ -11,6 +11,28 @@ async fn refresh_child_catalog(provider: &dyn Provider, force: bool) -> Result<(
 
 impl MultiProvider {
     pub(super) async fn refresh_catalogs(&self, force: bool) -> Result<()> {
+        // Named profiles may never have been selected in this long-lived session.
+        // Construct them without changing the active provider so explicit refresh
+        // and startup prefetch cover their independent catalogs too.
+        let registry = ProviderRegistry::new(self);
+        for (name, config) in &crate::config::config().providers {
+            if !super::direct_profile_routes::named_profile_has_model_catalog(config)
+                || registry.compatible_profile(name).is_some()
+            {
+                continue;
+            }
+            match external::instantiate_openrouter_runtime(
+                external::OpenRouterRuntimeSpec::NamedProfile {
+                    name: name.clone(),
+                    config: config.clone(),
+                },
+            ) {
+                Ok(provider) => registry.install_compatible_profile(name.clone(), provider),
+                Err(err) => {
+                    crate::logging::warn(&format!("Cannot initialize {name} catalog: {err}"))
+                }
+            }
+        }
         let anthropic = self.anthropic_provider();
         let openai = self.openai_provider();
         let openrouter = self.openrouter_provider();

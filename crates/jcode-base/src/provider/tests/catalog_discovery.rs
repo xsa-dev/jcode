@@ -71,6 +71,22 @@ fn catalog_refresh_reaches_every_runtime_slot_and_compatible_profile() {
             ProviderRegistry::new(&provider).install_compatible_profile(id, probe.clone());
             probes.push((id, probe));
         }
+        // A named profile that has never been selected must join both fanouts.
+        std::fs::write(
+            crate::storage::jcode_dir().unwrap().join("config.toml"),
+            "[providers.cxyrs]\nbase_url = \"http://127.0.0.1:19876/v1\"\nmodel_catalog = true\n",
+        )
+        .unwrap();
+        crate::config::invalidate_config_cache();
+        let named = Arc::new(CatalogProbe::default());
+        let named_factory = named.clone();
+        external::register_openrouter_factory(move |spec| {
+            assert!(
+                matches!(spec, external::OpenRouterRuntimeSpec::NamedProfile { ref name, .. } if name == "cxyrs")
+            );
+            Ok(named_factory.clone())
+        });
+        probes.push(("cxyrs", named));
         runtime.block_on(provider.prefetch_models()).unwrap();
         runtime.block_on(provider.refresh_model_catalog()).unwrap();
         for (name, probe) in &probes {

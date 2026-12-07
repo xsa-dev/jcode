@@ -681,7 +681,7 @@ fn append_openai_compatible_profile_routes(
 
 /// Picker routes for one user-defined named provider profile from config.
 ///
-/// Text-capable static models plus the profile's `default_model` are offered;
+/// Cached live models and text-capable configured fallback models are offered;
 /// models declared image-only via `input = ["image"]` are excluded.
 fn named_provider_profile_routes(
     profile_name: &str,
@@ -705,6 +705,21 @@ fn named_provider_profile_routes(
             .filter(|model| !model.is_empty())
     {
         models.push(default_model.to_string());
+    }
+
+    if let Some((live_models, _)) =
+        super::direct_profile_routes::cached_live_models_for_named_profile(
+            profile_name,
+            profile_config,
+        )
+    {
+        models.extend(live_models.into_iter().filter(|id| {
+            !profile_config.models.iter().any(|model| {
+                model.id == *id
+                    && !model.input.is_empty()
+                    && !model.input.iter().any(|input| input == "text")
+            })
+        }));
     }
 
     let api_method = format!("openai-compatible:{}", profile_name);

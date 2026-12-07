@@ -363,3 +363,98 @@ fn named_profiles_keep_distinct_disk_cache_namespaces() {
         .expect("second profile should find its own cache");
     assert_eq!(second_entry.models[0].id, "second-only-model");
 }
+
+#[tokio::test]
+async fn named_future_catalog_forced_refresh_and_last_good_survive_failure() {
+    let _lock = ENV_LOCK.lock();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path().to_str().unwrap());
+    let _namespace = EnvVarGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "unrelated");
+    let api_base = spawn_models_server(
+        r#"{"object":"list","data":[{"id":"vendor-future-2099","object":"model"}]}"#,
+    );
+    let profile = jcode_base::config::NamedProviderConfig {
+        base_url: api_base.clone(),
+        auth: jcode_base::config::NamedProviderAuth::None,
+        model_catalog: true,
+        default_model: Some("configured-model".into()),
+        ..Default::default()
+    };
+    let provider = OpenRouterProvider::new_named_openai_compatible("cxyrs", &profile).unwrap();
+    assert_eq!(
+        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").unwrap(),
+        "unrelated"
+    );
+    jcode_provider_openrouter::save_disk_cache_with_source_for_namespace(
+        "cxyrs",
+        &[ModelInfo {
+            id: "old-cached-model".into(),
+            ..Default::default()
+        }],
+        Some(&api_base),
+    );
+    // Force bypasses a freshly written disk snapshot.
+    provider.refresh_model_catalog().await.unwrap();
+    assert!(
+        provider
+            .available_models_display()
+            .contains(&"vendor-future-2099".into())
+    );
+    assert!(
+        provider
+            .model_routes()
+            .iter()
+            .any(|route| route.model == "vendor-future-2099")
+    );
+    // The one-shot server is gone. Failure cannot replace the last-good catalog.
+    assert!(provider.refresh_model_catalog().await.is_err());
+    assert!(
+        provider
+            .available_models_display()
+            .contains(&"vendor-future-2099".into())
+    );
+    let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace("cxyrs").unwrap();
+    assert_eq!(cache.source_api_base.as_deref(), Some(api_base.as_str()));
+    assert!(
+        cache
+            .models
+            .iter()
+            .any(|model| model.id == "vendor-future-2099")
+    );
+}
+
+#[tokio::test]
+async fn named_catalog_malformed_response_preserves_last_good() {
+    let _lock = ENV_LOCK.lock();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path().to_str().unwrap());
+    let api_base = spawn_models_server(r#"{"error":"not a catalog"}"#);
+    let profile = jcode_base::config::NamedProviderConfig {
+        base_url: api_base.clone(),
+        auth: jcode_base::config::NamedProviderAuth::None,
+        model_catalog: true,
+        ..Default::default()
+    };
+    let provider = OpenRouterProvider::new_named_openai_compatible("cxyrs", &profile).unwrap();
+    jcode_provider_openrouter::save_disk_cache_with_source_for_namespace(
+        "cxyrs",
+        &[ModelInfo {
+            id: "vendor-future-2099".into(),
+            ..Default::default()
+        }],
+        Some(&api_base),
+    );
+    assert!(provider.refresh_model_catalog().await.is_err());
+    assert!(
+        provider
+            .available_models_display()
+            .contains(&"vendor-future-2099".into())
+    );
+    let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace("cxyrs").unwrap();
+    assert!(
+        cache
+            .models
+            .iter()
+            .any(|model| model.id == "vendor-future-2099")
+    );
+}

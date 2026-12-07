@@ -19,7 +19,8 @@
 //! applies its own per-profile single-flight guard and exponential failure
 //! backoff, so a sweep is cheap and idempotent.
 
-use std::sync::OnceLock;
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// How often the sweeper wakes up. Individual profiles refresh far less often:
@@ -105,6 +106,53 @@ fn sweep_stale_profile_catalogs() -> usize {
             "scheduled catalog sweep",
         ) {
             scheduled += 1;
+        }
+    }
+
+    static NAMED_IN_FLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    for (name, config) in &crate::config::config().providers {
+        if !super::direct_profile_routes::named_profile_has_model_catalog(config)
+            || matches!(
+                super::direct_profile_routes::cached_live_models_for_named_profile(name, config),
+                Some((_, false))
+            )
+        {
+            continue;
+        }
+        // One in-flight fetch per named profile, with at most one retry per sweep.
+        let in_flight = NAMED_IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()));
+        if !in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.clone())
+        {
+            continue;
+        }
+        let spec = super::external::OpenRouterRuntimeSpec::NamedProfile {
+            name: name.clone(),
+            config: config.clone(),
+        };
+        let name = name.clone();
+        match super::external::instantiate_openrouter_runtime(spec) {
+            Ok(provider) => {
+                tokio::spawn(async move {
+                    if provider.refresh_model_catalog().await.is_ok() {
+                        bump_catalog_generation();
+                        crate::bus::Bus::global().publish_models_updated();
+                    }
+                    in_flight
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&name);
+                });
+                scheduled += 1;
+            }
+            Err(_) => {
+                in_flight
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&name);
+            }
         }
     }
 

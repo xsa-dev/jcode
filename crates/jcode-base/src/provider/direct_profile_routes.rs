@@ -38,6 +38,46 @@ pub(crate) fn cached_live_models_for_openai_compatible_profile(
     }
 }
 
+/// Named catalogs use the profile namespace and must match its current endpoint.
+/// Stale entries remain usable when a refresh fails.
+pub(crate) fn cached_live_models_for_named_profile(
+    name: &str,
+    config: &crate::config::NamedProviderConfig,
+) -> Option<(Vec<String>, bool)> {
+    if !named_profile_has_model_catalog(config) {
+        return None;
+    }
+    let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(name)?;
+    let source = cache
+        .source_api_base
+        .as_deref()
+        .and_then(crate::provider_catalog::normalize_api_base)?;
+    if Some(source) != crate::provider_catalog::normalize_api_base(&config.base_url) {
+        return None;
+    }
+    let stale = jcode_provider_openrouter::current_unix_secs()
+        .map(|now| openai_compatible_profile_catalog_cache_is_stale(cache.cached_at, now))
+        .unwrap_or(false);
+    let models: Vec<_> = cache
+        .models
+        .into_iter()
+        .map(|model| model.id)
+        .filter(|id| !id.trim().is_empty())
+        .collect();
+    (!models.is_empty()).then_some((models, stale))
+}
+
+pub(crate) fn named_profile_has_model_catalog(config: &crate::config::NamedProviderConfig) -> bool {
+    !matches!(
+        config.provider_type,
+        crate::config::NamedProviderType::AnthropicCompatible
+    ) && (config.model_catalog
+        || matches!(
+            config.provider_type,
+            crate::config::NamedProviderType::OpenRouter
+        ))
+}
+
 pub(super) fn direct_openai_compatible_profile_routes(
     profile: crate::provider_catalog::OpenAiCompatibleProfile,
 ) -> Vec<ModelRoute> {

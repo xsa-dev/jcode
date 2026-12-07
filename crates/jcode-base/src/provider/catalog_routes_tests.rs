@@ -577,3 +577,49 @@ fn openrouter_alternative_routes_skip_models_absent_from_catalog() {
         "catalog-listed model keeps its OpenRouter fallback route"
     );
 }
+
+#[test]
+fn named_profile_routes_discover_future_models_and_reject_other_endpoints() {
+    let _guard = EnvGuard::new();
+    let config = crate::config::NamedProviderConfig {
+        base_url: "http://127.0.0.1:19876/v1".into(),
+        model_catalog: true,
+        default_model: Some("configured-model".into()),
+        ..Default::default()
+    };
+    let models = vec![jcode_provider_openrouter::ModelInfo {
+        id: "vendor-future-2099".into(),
+        ..Default::default()
+    }];
+    jcode_provider_openrouter::save_disk_cache_with_source_for_namespace(
+        "cxyrs",
+        &models,
+        Some(&config.base_url),
+    );
+    let routes = named_provider_profile_routes("cxyrs", &config);
+    assert!(
+        routes
+            .iter()
+            .any(|r| r.model == "vendor-future-2099" && r.api_method == "openai-compatible:cxyrs")
+    );
+    assert!(routes.iter().any(|r| r.model == "configured-model"));
+    assert!(
+        !named_provider_profile_routes("other", &config)
+            .iter()
+            .any(|r| r.model == "vendor-future-2099")
+    );
+    let mut changed = config.clone();
+    changed.base_url = "http://127.0.0.1:19877/v1".into();
+    assert!(
+        !named_provider_profile_routes("cxyrs", &changed)
+            .iter()
+            .any(|r| r.model == "vendor-future-2099")
+    );
+    changed = config;
+    changed.model_catalog = false;
+    assert!(
+        !named_provider_profile_routes("cxyrs", &changed)
+            .iter()
+            .any(|r| r.model == "vendor-future-2099")
+    );
+}

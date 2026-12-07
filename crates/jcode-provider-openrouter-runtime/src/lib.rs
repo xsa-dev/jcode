@@ -1317,12 +1317,8 @@ impl OpenRouterProvider {
         profile_name: &str,
         profile: &jcode_base::config::NamedProviderConfig,
     ) -> Result<Self> {
-        // The OpenRouter/OpenAI-compatible catalog cache helpers are currently
-        // process-env scoped. Named provider profiles are constructed directly
-        // in several CLI/TUI paths, so make sure their cache namespace is active
-        // before any model-cache reads/writes happen. Without this, a custom
-        // endpoint can accidentally display the default OpenRouter catalog.
-        jcode_base::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", profile_name);
+        // Named instances use an explicit per-instance cache namespace. Never
+        // change process routing/cache environment when initializing an inactive profile.
         let api_base = normalize_api_base(&profile.base_url).ok_or_else(|| {
             anyhow::anyhow!("Provider profile '{}' has invalid base_url", profile_name)
         })?;
