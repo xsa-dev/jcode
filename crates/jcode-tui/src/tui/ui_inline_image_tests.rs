@@ -12,37 +12,45 @@ fn item(width: u32, height: u32) -> InlineImageItem {
 }
 
 #[test]
-fn tool_images_start_as_clickable_labels_and_expand_on_demand() {
+fn generated_images_start_as_compact_previews_and_expand() {
     struct Large;
     impl ImageExpandLevels for Large {
         fn expand_level(&self, _: u64) -> ImageExpandLevel {
             ImageExpandLevel::Large
         }
     }
-    let mut image = item(600, 400);
-    image.collapsed_by_default = true;
-    let collapsed = anchored_image_lines(&[image.clone()], 80, true, &AllFit);
-    assert_eq!(collapsed.len(), 3);
-    assert!(jcode_tui_render::line_plain_text(&collapsed[1]).contains("click to show image"));
-    assert_eq!(
-        mermaid::parse_inline_image_placeholder(&collapsed[2]),
-        Some((image.id, 0, 0))
-    );
-    let expanded = anchored_image_lines(&[image.clone()], 80, true, &Large);
-    assert!(expanded.len() > collapsed.len());
+    for (w, h) in [(600, 400), (400, 900), (1600, 200)] {
+        let mut image = item(w, h);
+        image.collapsed_by_default = true;
+        let preview = anchored_image_lines(&[image.clone()], 80, true, &AllFit);
+        let (_, rows, cols) = mermaid::parse_inline_image_placeholder(&preview[2]).unwrap();
+        assert!((1..=6).contains(&rows));
+        assert_eq!((rows, cols), fit_geometry_with_cap(w, h, 80, 6));
+        let expanded = anchored_image_lines(&[image.clone()], 80, true, &Large);
+        let (_, expanded_rows, _) = mermaid::parse_inline_image_placeholder(&expanded[2]).unwrap();
+        assert!(expanded_rows >= rows);
+        let section = build_section(&[image.clone()], 80, 40, false, true, &AllFit);
+        assert_eq!(
+            (
+                section.image_regions[0].height,
+                section.image_regions[0].width
+            ),
+            (rows, cols)
+        );
+        let hidden = anchored_image_lines(&[image], 80, false, &AllFit);
+        assert_eq!(
+            mermaid::parse_inline_image_placeholder(&hidden[2])
+                .unwrap()
+                .1,
+            0
+        );
+    }
+    let normal = anchored_image_lines(&[item(600, 400)], 80, true, &AllFit);
     assert!(
-        mermaid::parse_inline_image_placeholder(&expanded[2])
+        mermaid::parse_inline_image_placeholder(&normal[2])
             .unwrap()
             .1
-            > 0
-    );
-    let section = build_section(&[image], 80, 40, false, true, &AllFit);
-    assert_eq!(section.image_regions[0].height, 0);
-    assert_eq!(section.wrapped_lines.len(), 2);
-    let user_image = anchored_image_lines(&[item(600, 400)], 80, true, &AllFit);
-    assert!(
-        user_image.len() > collapsed.len(),
-        "user attachments remain expanded"
+            > 6
     );
 }
 

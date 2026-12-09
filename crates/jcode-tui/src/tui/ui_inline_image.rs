@@ -45,6 +45,8 @@ const MIN_IMAGE_ROWS: u16 = 3;
 /// placeholder geometry must not depend on it; a fixed cap keeps tall
 /// screenshots from dominating the flow while staying resize-stable.
 const ANCHORED_MAX_ROWS: u16 = 16;
+/// Generated images start as compact previews.
+const GENERATED_PREVIEW_MAX_ROWS: u16 = 6;
 
 /// Discrete per-image expand levels. Clicking the `expand` badge cycles an
 /// image through these caps. The caps are *fixed row counts* (not a fraction of
@@ -985,14 +987,20 @@ pub(crate) fn anchored_image_lines(
     let mut lines = Vec::new();
     for item in items {
         let level = levels.expand_level(item.id);
-        let images_visible =
-            images_visible && (!item.collapsed_by_default || level != ImageExpandLevel::Fit);
-        let fit = fit_geometry_anchored(item.width, item.height, width, ImageExpandLevel::Fit);
+        let fit = if item.collapsed_by_default {
+            fit_geometry_with_cap(item.width, item.height, width, GENERATED_PREVIEW_MAX_ROWS)
+        } else {
+            fit_geometry_anchored(item.width, item.height, width, ImageExpandLevel::Fit)
+        };
         register_level_geometries(item, width, fit);
         lines.push(Line::from(""));
         lines.push(image_label_line(item, width, images_visible, level));
         if images_visible {
-            let (rows, cols) = fit_geometry_anchored(item.width, item.height, width, level);
+            let (rows, cols) = if level == ImageExpandLevel::Fit {
+                fit
+            } else {
+                fit_geometry_anchored(item.width, item.height, width, level)
+            };
             lines.extend(mermaid::inline_image_placeholder_lines(item.id, rows, cols));
             if item.uses_text_fallback {
                 lines.push(image_fallback_note_line(width));
@@ -1035,9 +1043,11 @@ pub(crate) fn build_section(
 
     for item in items {
         let level = levels.expand_level(item.id);
-        let images_visible =
-            images_visible && (!item.collapsed_by_default || level != ImageExpandLevel::Fit);
-        let fit = fit_geometry(item.width, item.height, width, viewport_height);
+        let fit = if item.collapsed_by_default {
+            fit_geometry_with_cap(item.width, item.height, width, GENERATED_PREVIEW_MAX_ROWS)
+        } else {
+            fit_geometry(item.width, item.height, width, viewport_height)
+        };
         register_level_geometries(item, width, fit);
         lines.push(image_label_line(item, width, images_visible, level));
 
