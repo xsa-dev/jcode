@@ -906,16 +906,9 @@ fn handle_openai_image_generation_item(
         }
     };
 
-    let mut markdown = format!(
-        "\n![Generated image]({})\n\nGenerated image saved to `{}`.",
-        path.display(),
-        path.display()
-    );
-    if let Some(metadata_path) = metadata_path_string.as_deref() {
-        markdown.push_str(&format!("\nMetadata saved to `{}`.", metadata_path));
-    }
-    markdown.push('\n');
-
+    // Keep storage details in GeneratedImage rather than adding wrapped path
+    // lines below the preview in a viewport following the streaming response.
+    let markdown = format!("\n![Generated image]({})\n\n", path.display());
     pending.push_back(StreamEvent::TextDelta(markdown));
 
     Some(StreamEvent::GeneratedImage {
