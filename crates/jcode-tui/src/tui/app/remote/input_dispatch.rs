@@ -246,6 +246,13 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
             prepared.images.len(),
             app.pending_prompt_before_history.is_some()
         ));
+        // During resume the connected session may be a temporary fallback.
+        // Never replay user input into it without explicit confirmation.
+        if app.resume_session_id.is_some() || app.pending_prompt_before_history.is_some() {
+            restore_prepared_remote_input(app, prepared);
+            app.set_status_notice("Not sent: draft kept. Retry after history loads or use /restart");
+            return Ok(());
+        }
         app.pending_prompt_before_history = Some(prepared);
         app.set_status_notice("Loading session...");
         return Ok(());
