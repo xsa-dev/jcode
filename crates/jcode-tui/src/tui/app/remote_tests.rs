@@ -286,6 +286,25 @@ fn submit_prepared_remote_input_defers_until_history_loads() {
         .expect("prompt should be held until history loads");
     assert_eq!(held.raw_input, "hi");
 
+    rt.block_on(super::submit_prepared_remote_input(
+        &mut app,
+        &mut remote,
+        crate::tui::app::input::PreparedInput {
+            raw_input: "second".into(),
+            expanded: "second".into(),
+            images: vec![],
+        },
+    ))
+    .unwrap();
+    assert_eq!(app.input, "second");
+    assert_eq!(
+        app.pending_prompt_before_history
+            .as_ref()
+            .unwrap()
+            .raw_input,
+        "hi"
+    );
+
     // Once history loads, the post-connect dispatcher fires the held prompt.
     remote.mark_history_loaded();
     rt.block_on(process_remote_followups(&mut app, &mut remote));
@@ -959,18 +978,17 @@ fn remote_history_watchdog_rerequests_history_when_stuck() {
         let mut reader = tokio::io::BufReader::new(reader);
 
         // First tick simply starts tracking the wait; no re-request yet.
-        let first = super::recover_stuck_remote_history(&mut app, &mut remote).await;
-        assert!(!first, "first observation should only arm the watchdog");
+        super::handle_tick(&mut app, &mut remote).await;
         assert!(app.remote_history_wait_started.is_some());
         assert_eq!(app.remote_history_recovery_attempts, 0);
 
         // Simulate the connection having been stuck past the recovery delay.
         app.remote_history_wait_started = Instant::now().checked_sub(Duration::from_secs(60));
 
-        let redraw = super::recover_stuck_remote_history(&mut app, &mut remote).await;
-        reader
-            .read_line(&mut line)
+        let redraw = super::handle_tick(&mut app, &mut remote).await;
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
             .await
+            .expect("watchdog must run from the real tick before the unloaded-history gate")
             .expect("history re-request should be readable by peer");
         (redraw, app.remote_history_recovery_attempts)
     });
