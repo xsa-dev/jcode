@@ -695,10 +695,11 @@ fn resolve_item(
         height,
         label,
         uses_text_fallback: mermaid::uses_text_image_fallback(),
-        // Images render inline by default, including tool-produced ones
-        // (generated images, screenshots). Users can still hide all inline
-        // images with the global toggle.
-        collapsed_by_default: false,
+        collapsed_by_default: matches!(
+            &image.source,
+            crate::session::RenderedImageSource::ToolResult { tool_name }
+                if tool_name == crate::message::GENERATED_IMAGE_TOOL_NAME
+        ),
     })
 }
 
