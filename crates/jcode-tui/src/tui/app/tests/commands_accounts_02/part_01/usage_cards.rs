@@ -85,8 +85,11 @@ fn test_proxy_usage_command_and_remote_snapshot_refresh() {
     );
     let card = app.display_messages.last().unwrap();
     assert_eq!(card.title.as_deref(), Some("CLIProxy · cxyrs"));
-    assert!(card.content.contains("= 5h max\t25%\t"), "{}", card.content);
-    assert!(card.content.contains(": 7d max\tunavailable"));
+    assert!(card.content.contains("= 5h\t25%\t"), "{}", card.content);
+    assert!(card.content.contains(": 7d\tunavailable"));
+    assert!(card.content.contains("Quota availability reported by CLIProxy"));
+    assert!(!card.content.contains("max"));
+    assert!(!card.content.contains("Most-used account"));
     assert!(
         card.content.contains(": Last transport\thttps/sse"),
         "{}",
@@ -110,7 +113,7 @@ fn test_proxy_usage_command_and_remote_snapshot_refresh() {
     );
     let content = &app.display_messages.last().unwrap().content;
     assert!(content.contains(": Models\t19"));
-    assert!(content.contains("= 7d max\t50%\t"));
+    assert!(content.contains("= 7d\t50%\t"));
     for width in [24, 40, 60, 100] {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 60)).unwrap();

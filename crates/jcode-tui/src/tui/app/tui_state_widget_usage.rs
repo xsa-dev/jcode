@@ -67,7 +67,7 @@ impl App {
                     _ => "Accounts unavailable".into(),
                 }),
                 account_hint: Some(if known_quota {
-                    "Most-used account windows".into()
+                    "CLIProxy quota availability".into()
                 } else if quota.is_some() {
                     "Quota stale".into()
                 } else if age > 90 {

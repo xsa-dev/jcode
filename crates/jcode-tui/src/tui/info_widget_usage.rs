@@ -176,12 +176,12 @@ fn render_proxy_rows(info: &UsageInfo, width: u16, display_used: bool) -> Vec<Li
     let quota = proxy.and_then(|p| p.quota.as_ref());
     for (label, ratio, reset) in [
         (
-            "5h max",
+            "5h",
             quota.and_then(|q| q.five_hour),
             quota.and_then(|q| q.five_hour_resets_at.as_deref()),
         ),
         (
-            "7d max",
+            "7d",
             quota.and_then(|q| q.seven_day),
             quota.and_then(|q| q.seven_day_resets_at.as_deref()),
         ),
@@ -923,7 +923,7 @@ mod proxy_tests {
                         }),
                         transport: Some("websocket/persistent-reuse".into()),
                     }),
-                    account_hint: Some("Most-used account windows".into()),
+                    account_hint: Some("CLIProxy quota availability".into()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -939,7 +939,7 @@ mod proxy_tests {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("\n");
-            assert!(text.contains("5h max") && text.contains("7d max"), "{text}");
+            assert!(text.contains("5h") && text.contains("7d"), "{text}");
             assert!(!text.contains("limit reached"));
         }
     }

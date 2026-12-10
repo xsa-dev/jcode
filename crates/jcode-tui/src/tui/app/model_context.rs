@@ -1792,12 +1792,12 @@ impl App {
         let quota = snapshot.quota.as_ref();
         for (label, ratio, reset) in [
             (
-                "5h max",
+                "5h",
                 quota.and_then(|q| q.five_hour),
                 quota.and_then(|q| q.five_hour_resets_at.as_deref()),
             ),
             (
-                "7d max",
+                "7d",
                 quota.and_then(|q| q.seven_day),
                 quota.and_then(|q| q.seven_day_resets_at.as_deref()),
             ),
@@ -1832,7 +1832,7 @@ impl App {
         if let Some(error) = &snapshot.quota_error {
             lines.push(format!("! {}", clean(error)));
         }
-        lines.push("- Most-used account windows, not combined fleet usage".into());
+        lines.push("- Quota availability reported by CLIProxy".into());
         lines.join("\n")
     }
 
