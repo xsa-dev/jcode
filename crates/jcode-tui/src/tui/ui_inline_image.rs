@@ -45,8 +45,6 @@ const MIN_IMAGE_ROWS: u16 = 3;
 /// placeholder geometry must not depend on it; a fixed cap keeps tall
 /// screenshots from dominating the flow while staying resize-stable.
 const ANCHORED_MAX_ROWS: u16 = 16;
-/// Generated images start as compact previews.
-const GENERATED_PREVIEW_MAX_ROWS: u16 = 6;
 
 /// Discrete per-image expand levels. Clicking the `expand` badge cycles an
 /// image through these caps. The caps are *fixed row counts* (not a fraction of
@@ -984,11 +982,29 @@ pub(crate) fn anchored_image_lines(
     images_visible: bool,
     levels: &dyn ImageExpandLevels,
 ) -> Vec<Line<'static>> {
+    anchored_image_lines_with_preview_rows(
+        items,
+        width,
+        images_visible,
+        levels,
+        crate::config::config()
+            .display
+            .generated_image_preview_rows(),
+    )
+}
+
+fn anchored_image_lines_with_preview_rows(
+    items: &[InlineImageItem],
+    width: u16,
+    images_visible: bool,
+    levels: &dyn ImageExpandLevels,
+    preview_rows: u16,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for item in items {
         let level = levels.expand_level(item.id);
         let fit = if item.collapsed_by_default {
-            fit_geometry_with_cap(item.width, item.height, width, GENERATED_PREVIEW_MAX_ROWS)
+            fit_geometry_with_cap(item.width, item.height, width, preview_rows)
         } else {
             fit_geometry_anchored(item.width, item.height, width, ImageExpandLevel::Fit)
         };
@@ -1028,6 +1044,28 @@ pub(crate) fn build_section(
     images_visible: bool,
     levels: &dyn ImageExpandLevels,
 ) -> PreparedMessages {
+    build_section_with_preview_rows(
+        items,
+        width,
+        viewport_height,
+        prefix_blank,
+        images_visible,
+        levels,
+        crate::config::config()
+            .display
+            .generated_image_preview_rows(),
+    )
+}
+
+fn build_section_with_preview_rows(
+    items: &[InlineImageItem],
+    width: u16,
+    viewport_height: u16,
+    prefix_blank: bool,
+    images_visible: bool,
+    levels: &dyn ImageExpandLevels,
+    preview_rows: u16,
+) -> PreparedMessages {
     use std::sync::Arc;
 
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -1044,7 +1082,7 @@ pub(crate) fn build_section(
     for item in items {
         let level = levels.expand_level(item.id);
         let fit = if item.collapsed_by_default {
-            fit_geometry_with_cap(item.width, item.height, width, GENERATED_PREVIEW_MAX_ROWS)
+            fit_geometry_with_cap(item.width, item.height, width, preview_rows)
         } else {
             fit_geometry(item.width, item.height, width, viewport_height)
         };

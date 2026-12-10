@@ -53,6 +53,8 @@ pub struct DisplayConfig {
     /// LaTeX rendering style (none/unicode/image, default: image)
     #[serde(deserialize_with = "crate::serde_lenient::lenient_enum")]
     pub latex_rendering: LatexRenderingMode,
+    /// Maximum terminal rows for generated image previews (default: 6, clamped to 3-32).
+    pub generated_image_preview_rows: i64,
     /// Pin read images to side pane (default: true)
     pub pin_images: bool,
     /// Pin the full session todo list to the top of the chat transcript while
@@ -211,6 +213,7 @@ impl Default for DisplayConfig {
         Self {
             diff_mode: DiffDisplayMode::default(),
             show_diffs: None,
+            generated_image_preview_rows: 6,
             pin_images: true,
             pin_todos: true,
             queue_mode: false,
@@ -253,6 +256,11 @@ impl Default for DisplayConfig {
     }
 }
 impl DisplayConfig {
+    /// Effective generated image preview limit, clamped to a useful range.
+    pub fn generated_image_preview_rows(&self) -> u16 {
+        self.generated_image_preview_rows.clamp(3, 32) as u16
+    }
+
     pub fn apply_legacy_compat(&mut self) {
         if let Some(show) = self.show_diffs.take() {
             self.diff_mode = if show {
@@ -303,6 +311,30 @@ impl DisplayConfig {
 mod tests {
     use super::DisplayConfig;
     use crate::ReasoningDisplayMode;
+
+    #[test]
+    fn generated_image_preview_rows_default_parse_and_clamp() {
+        let missing: DisplayConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.generated_image_preview_rows(), 6);
+        for (raw, expected) in [
+            (-5, 3),
+            (0, 3),
+            (1, 3),
+            (3, 3),
+            (12, 12),
+            (32, 32),
+            (1000, 32),
+        ] {
+            let config: DisplayConfig = serde_json::from_value(serde_json::json!({
+                "generated_image_preview_rows": raw
+            }))
+            .unwrap();
+            assert_eq!(config.generated_image_preview_rows(), expected);
+            let roundtrip: DisplayConfig =
+                serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+            assert_eq!(roundtrip.generated_image_preview_rows(), expected);
+        }
+    }
 
     #[test]
     fn link_urls_are_opt_in_and_roundtrip() {

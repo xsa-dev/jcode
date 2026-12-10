@@ -738,3 +738,28 @@ fn anchored_geometry_is_viewport_independent() {
     assert!(rows <= ANCHORED_MAX_ROWS);
     assert!(cols <= 100);
 }
+
+#[test]
+fn configured_generated_preview_rows_apply_to_both_layouts() {
+    let mut image = item(600, 900);
+    image.collapsed_by_default = true;
+    for cap in [3, 4, 10, 32] {
+        let anchored =
+            anchored_image_lines_with_preview_rows(&[image.clone()], 80, true, &AllFit, cap);
+        let (_, rows, cols) = mermaid::parse_inline_image_placeholder(&anchored[2]).unwrap();
+        assert_eq!(
+            (rows, cols),
+            fit_geometry_with_cap(image.width, image.height, 80, cap)
+        );
+        assert!(rows <= cap);
+        let section =
+            build_section_with_preview_rows(&[image.clone()], 80, 40, false, true, &AllFit, cap);
+        assert_eq!(
+            (
+                section.image_regions[0].height,
+                section.image_regions[0].width
+            ),
+            (rows, cols)
+        );
+    }
+}
