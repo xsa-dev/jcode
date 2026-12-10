@@ -26,7 +26,7 @@ pub struct ProxyUsage {
     pub quota_error: Option<String>,
 }
 
-/// Conservative, most-constrained account windows, never summed across accounts.
+/// Pool availability when supplied by CLIProxy, with legacy conservative fallback.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProxyQuota {
     pub five_hour: Option<f32>,
@@ -113,6 +113,26 @@ fn management_key(path: &Path) -> Option<String> {
 }
 
 fn parse_quota(payload: &serde_json::Value) -> Option<ProxyQuota> {
+    // Overview windows describe the worst account, not the available pool.
+    // Use the plugin's capacity-aware aggregate rather than averaging plans here.
+    if let Some(pool) = payload.get("availability").and_then(|v| v.as_array()) {
+        let pool = pool.iter().find(|row| row["key"] == "codex")?;
+        let used = |field: &str| {
+            pool[field]
+                .as_f64()
+                .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))
+                .map(|remaining| ((100.0 - remaining) / 100.0) as f32)
+        };
+        let quota = ProxyQuota {
+            five_hour: used("short_remaining_percent"),
+            seven_day: used("weekly_remaining_percent"),
+            // Accounts reset independently. A worst-account reset is not a pool reset.
+            stale: payload["stale"].as_bool().unwrap_or(true)
+                || !payload["snapshot_complete"].as_bool().unwrap_or(false),
+            ..Default::default()
+        };
+        return (quota.five_hour.is_some() || quota.seven_day.is_some()).then_some(quota);
+    }
     let overview = payload
         .get("overview")?
         .as_array()?
@@ -336,6 +356,34 @@ mod tests {
         assert!(parse_quota(&unknown).unwrap().stale);
         unknown["overview"][0]["windows"][1]["used_percent"] = 101.into();
         assert!(parse_quota(&unknown).is_none());
+    }
+
+    #[test]
+    fn pool_availability_overrides_exhausted_account_overview() {
+        let payload = serde_json::json!({
+            "stale": false, "snapshot_complete": true,
+            "availability": [{"key": "codex", "accounts": 5,
+                "short_remaining_percent": 79.6, "weekly_remaining_percent": 41.2}],
+            "overview": [{"provider": "codex", "family": "gpt", "stale": false,
+                "windows": [{"name": "weekly", "used_percent": 100,
+                    "reset_at": "2026-12-12T10:15:14Z"}]}]
+        });
+        let quota = parse_quota(&payload).unwrap();
+        assert!((quota.five_hour.unwrap() - 0.204).abs() < 0.0001);
+        assert!((quota.seven_day.unwrap() - 0.588).abs() < 0.0001);
+        assert!(!quota.stale);
+        assert!(quota.five_hour_resets_at.is_none());
+        assert!(quota.seven_day_resets_at.is_none());
+        let mut partial = payload.clone();
+        partial["availability"][0]["short_remaining_percent"] = serde_json::Value::Null;
+        partial["snapshot_complete"] = false.into();
+        let quota = parse_quota(&partial).unwrap();
+        assert!(quota.five_hour.is_none());
+        assert!(quota.stale);
+        partial["availability"][0]["weekly_remaining_percent"] = 101.into();
+        assert!(parse_quota(&partial).is_none());
+        partial["availability"] = serde_json::json!([]);
+        assert!(parse_quota(&partial).is_none());
     }
 
     #[test]
