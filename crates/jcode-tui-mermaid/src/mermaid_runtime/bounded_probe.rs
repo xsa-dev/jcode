@@ -1,8 +1,15 @@
 //! A synchronous capability query which never leaves a reader behind.
 use std::{
     io::{self, IsTerminal, Write},
-    os::fd::{AsRawFd, RawFd},
+    os::fd::{AsFd, BorrowedFd},
     time::{Duration, Instant},
+};
+
+use nix::{
+    errno::Errno,
+    poll::{PollFd, PollFlags, PollTimeout, poll},
+    sys::termios::{SetArg, SpecialCharacterIndices, Termios, cfmakeraw, tcgetattr, tcsetattr},
+    unistd::read,
 };
 
 use ratatui_image::picker::{
@@ -20,7 +27,7 @@ pub(super) fn detect_protocol(
         return Ok(None);
     }
     let mut output = output.lock();
-    probe_fd(input.as_raw_fd(), timeout, is_tmux, |query| {
+    probe_fd(input.as_fd(), timeout, is_tmux, |query| {
         output.write_all(query)?;
         output.flush()
     })
@@ -28,61 +35,43 @@ pub(super) fn detect_protocol(
 
 /// Owns only the terminal attributes, not the descriptor or crossterm's global
 /// raw-mode bookkeeping. TCSANOW deliberately preserves queued input.
-struct TerminalMode {
-    fd: RawFd,
-    original: libc::termios,
+struct TerminalMode<'fd> {
+    fd: BorrowedFd<'fd>,
+    original: Termios,
 }
 
-impl TerminalMode {
-    fn raw(fd: RawFd) -> io::Result<Self> {
-        let mut original = std::mem::MaybeUninit::uninit();
-        // SAFETY: tcgetattr initializes the supplied termios on success.
-        if unsafe { libc::tcgetattr(fd, original.as_mut_ptr()) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let original = unsafe { original.assume_init() };
-        let mut raw = original;
-        // SAFETY: raw is an initialized termios and fd is borrowed throughout.
-        unsafe { libc::cfmakeraw(&mut raw) };
-        raw.c_cc[libc::VMIN] = 0;
-        raw.c_cc[libc::VTIME] = 0;
-        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+impl<'fd> TerminalMode<'fd> {
+    fn raw(fd: BorrowedFd<'fd>) -> io::Result<Self> {
+        let original = tcgetattr(fd)?;
+        let mut raw = original.clone();
+        cfmakeraw(&mut raw);
+        raw.control_chars[SpecialCharacterIndices::VMIN as usize] = 0;
+        raw.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
+        tcsetattr(fd, SetArg::TCSANOW, &raw)?;
         Ok(Self { fd, original })
     }
 }
 
-impl Drop for TerminalMode {
+impl Drop for TerminalMode<'_> {
     fn drop(&mut self) {
-        // SAFETY: the owner keeps fd open until after this guard is dropped.
-        while unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, &self.original) } != 0 {
-            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                break;
-            }
-        }
+        while tcsetattr(self.fd, SetArg::TCSANOW, &self.original) == Err(Errno::EINTR) {}
     }
 }
 
-fn readable(fd: RawFd, millis: i32) -> io::Result<bool> {
-    let mut event = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: event points to one initialized pollfd.
-    let result = unsafe { libc::poll(&mut event, 1, millis) };
-    if result < 0 {
-        return Err(io::Error::last_os_error());
+fn readable(fd: BorrowedFd<'_>, millis: i32) -> io::Result<bool> {
+    let mut events = [PollFd::new(fd, PollFlags::POLLIN)];
+    let timeout = PollTimeout::try_from(millis).expect("bounded poll timeout");
+    let result = poll(&mut events, timeout)?;
+    let revents = events[0].revents().unwrap_or_else(PollFlags::empty);
+    if revents.contains(PollFlags::POLLNVAL) {
+        return Err(Errno::EBADF.into());
     }
-    if event.revents & libc::POLLNVAL != 0 {
-        return Err(io::Error::from_raw_os_error(libc::EBADF));
-    }
-    Ok(result > 0 && event.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0)
+    Ok(result > 0
+        && revents.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR))
 }
 
 fn probe_fd(
-    fd: RawFd,
+    fd: BorrowedFd<'_>,
     timeout: Duration,
     is_tmux: bool,
     emit: impl FnOnce(&[u8]) -> io::Result<()>,
@@ -119,23 +108,14 @@ fn probe_fd(
             Ok(true) => {}
         }
         // One byte at a time avoids consuming keys queued after the final DSR.
-        let mut byte = 0u8;
-        // SAFETY: byte is writable for exactly one byte and fd is borrowed.
-        let count = unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) };
-        if count < 0 {
-            let error = io::Error::last_os_error();
-            if matches!(
-                error.kind(),
-                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-            ) {
-                continue;
-            }
-            return Err(error);
+        let mut byte = [0u8];
+        match read(fd, &mut byte) {
+            Ok(0) => return Ok(None),
+            Ok(_) => {}
+            Err(Errno::EINTR | Errno::EAGAIN) => continue,
+            Err(error) => return Err(error.into()),
         }
-        if count == 0 {
-            return Ok(None);
-        }
-        for response in parser.push(char::from(byte)) {
+        for response in parser.push(char::from(byte[0])) {
             match response {
                 Response::Kitty => protocol = Some(ProtocolType::Kitty),
                 Response::Sixel if protocol.is_none() => protocol = Some(ProtocolType::Sixel),
@@ -149,47 +129,26 @@ fn probe_fd(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs::File, io::Read, os::fd::FromRawFd, thread};
+    use std::{fs::File, io::Read, thread};
 
     fn pty() -> (File, File) {
-        let (mut master, mut slave) = (-1, -1);
-        // SAFETY: output pointers are valid; null arguments request defaults.
-        assert_eq!(
-            unsafe {
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                )
-            },
-            0
-        );
-        // SAFETY: openpty returned two new owned descriptors.
-        unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
+        let pty = nix::pty::openpty(None, None).unwrap();
+        (File::from(pty.master), File::from(pty.slave))
     }
 
-    fn attrs(fd: RawFd) -> libc::termios {
-        let mut value = std::mem::MaybeUninit::uninit();
-        assert_eq!(unsafe { libc::tcgetattr(fd, value.as_mut_ptr()) }, 0);
-        unsafe { value.assume_init() }
+    fn attrs(fd: BorrowedFd<'_>) -> Termios {
+        tcgetattr(fd).unwrap()
     }
 
-    fn assert_mode(fd: RawFd, before: &libc::termios) {
-        let after = attrs(fd);
-        assert_eq!(after.c_iflag, before.c_iflag);
-        assert_eq!(after.c_oflag, before.c_oflag);
-        assert_eq!(after.c_cflag, before.c_cflag);
-        assert_eq!(after.c_lflag, before.c_lflag);
-        assert_eq!(after.c_cc, before.c_cc);
+    fn assert_mode(fd: BorrowedFd<'_>, before: &Termios) {
+        assert_eq!(&attrs(fd), before);
     }
 
     fn response(fragments: &'static [&'static [u8]]) -> Option<ProtocolType> {
         let (master, slave) = pty();
-        let before = attrs(slave.as_raw_fd());
+        let before = attrs(slave.as_fd());
         let mut writer = None;
-        let result = probe_fd(slave.as_raw_fd(), Duration::from_secs(1), false, |query| {
+        let result = probe_fd(slave.as_fd(), Duration::from_secs(1), false, |query| {
             let mut reader = master.try_clone()?;
             let mut output = slave.try_clone()?;
             output.write_all(query)?;
@@ -208,7 +167,7 @@ mod tests {
         })
         .unwrap();
         writer.unwrap().join().unwrap();
-        assert_mode(slave.as_raw_fd(), &before);
+        assert_mode(slave.as_fd(), &before);
         result
     }
 
@@ -235,19 +194,16 @@ mod tests {
     #[test]
     fn silent_timeout_restores_mode_and_leaves_later_keys() {
         let (mut master, mut slave) = pty();
-        let before = attrs(slave.as_raw_fd());
+        let before = attrs(slave.as_fd());
         let start = Instant::now();
         assert_eq!(
-            probe_fd(slave.as_raw_fd(), Duration::from_millis(40), false, |_| Ok(
-                ()
-            ))
-            .unwrap(),
+            probe_fd(slave.as_fd(), Duration::from_millis(40), false, |_| Ok(())).unwrap(),
             None
         );
         assert!(start.elapsed() < Duration::from_secs(1));
-        assert_mode(slave.as_raw_fd(), &before);
+        assert_mode(slave.as_fd(), &before);
         master.write_all(b"later\n").unwrap();
-        assert!(readable(slave.as_raw_fd(), 1000).unwrap());
+        assert!(readable(slave.as_fd(), 1000).unwrap());
         let mut keys = [0; 6];
         slave.read_exact(&mut keys).unwrap();
         assert_eq!(&keys, b"later\n");
@@ -258,7 +214,7 @@ mod tests {
         let (mut master, slave) = pty();
         let start = Instant::now();
         let mut writer = None;
-        let result = probe_fd(slave.as_raw_fd(), Duration::from_millis(50), false, |_| {
+        let result = probe_fd(slave.as_fd(), Duration::from_millis(50), false, |_| {
             writer = Some(thread::spawn(move || {
                 for _ in 0..30 {
                     master.write_all(b"x").unwrap();
@@ -277,19 +233,16 @@ mod tests {
     fn pending_canonical_input_skips_query_without_eating_it() {
         let (mut master, mut slave) = pty();
         master.write_all(b"key\n").unwrap();
-        assert!(readable(slave.as_raw_fd(), 1000).unwrap());
-        let before = attrs(slave.as_raw_fd());
+        assert!(readable(slave.as_fd(), 1000).unwrap());
+        let before = attrs(slave.as_fd());
         assert_eq!(
-            probe_fd(
-                slave.as_raw_fd(),
-                Duration::from_millis(50),
-                false,
-                |_| panic!("must not emit query")
-            )
+            probe_fd(slave.as_fd(), Duration::from_millis(50), false, |_| panic!(
+                "must not emit query"
+            ))
             .unwrap(),
             None
         );
-        assert_mode(slave.as_raw_fd(), &before);
+        assert_mode(slave.as_fd(), &before);
         let mut keys = [0; 4];
         slave.read_exact(&mut keys).unwrap();
         assert_eq!(&keys, b"key\n");
@@ -297,20 +250,20 @@ mod tests {
 
     #[test]
     fn already_raw_mode_is_preserved_and_status_leaves_trailing_key() {
-        let (mut master, mut slave) = pty();
-        let _raw = TerminalMode::raw(slave.as_raw_fd()).unwrap();
-        let before = attrs(slave.as_raw_fd());
+        let (mut master, slave) = pty();
+        let _raw = TerminalMode::raw(slave.as_fd()).unwrap();
+        let before = attrs(slave.as_fd());
         assert_eq!(
-            probe_fd(slave.as_raw_fd(), Duration::from_secs(1), false, |_| {
+            probe_fd(slave.as_fd(), Duration::from_secs(1), false, |_| {
                 master.write_all(b"\x1b[?64;4c\x1b[0nZ")
             })
             .unwrap(),
             Some(ProtocolType::Sixel)
         );
-        assert_mode(slave.as_raw_fd(), &before);
-        assert!(readable(slave.as_raw_fd(), 1000).unwrap());
+        assert_mode(slave.as_fd(), &before);
+        assert!(readable(slave.as_fd(), 1000).unwrap());
         let mut key = [0];
-        slave.read_exact(&mut key).unwrap();
+        (&slave).read_exact(&mut key).unwrap();
         assert_eq!(&key, b"Z");
     }
 
@@ -318,7 +271,7 @@ mod tests {
     fn incomplete_response_at_deadline_returns_no_protocol() {
         let (mut master, slave) = pty();
         assert_eq!(
-            probe_fd(slave.as_raw_fd(), Duration::from_millis(30), false, |_| {
+            probe_fd(slave.as_fd(), Duration::from_millis(30), false, |_| {
                 master.write_all(b"\x1b[?64;4c")
             })
             .unwrap(),
@@ -329,13 +282,13 @@ mod tests {
     #[test]
     fn emit_failure_also_restores_mode() {
         let (_master, slave) = pty();
-        let before = attrs(slave.as_raw_fd());
+        let before = attrs(slave.as_fd());
         assert!(
-            probe_fd(slave.as_raw_fd(), Duration::from_millis(50), true, |_| Err(
+            probe_fd(slave.as_fd(), Duration::from_millis(50), true, |_| Err(
                 io::Error::other("emit failed")
             ))
             .is_err()
         );
-        assert_mode(slave.as_raw_fd(), &before);
+        assert_mode(slave.as_fd(), &before);
     }
 }

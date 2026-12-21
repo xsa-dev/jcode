@@ -28,7 +28,7 @@ serde_json = "1"
 usvg = "0.46"
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+nix = { version = "0.31", features = ["poll", "term"] }
 
 [dev-dependencies]
 jcode-plan = { path = "../jcode-plan" }
