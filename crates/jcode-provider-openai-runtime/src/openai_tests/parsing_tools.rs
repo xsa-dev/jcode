@@ -391,8 +391,7 @@ fn test_parse_openai_response_image_generation_saves_metadata_and_emits_event() 
     assert!(std::path::Path::new(&metadata_path).exists());
     match pending.pop_front() {
         Some(StreamEvent::TextDelta(markdown)) => {
-            assert!(markdown.contains("![Generated image]"));
-            assert!(markdown.contains("Metadata saved"));
+            assert_eq!(markdown, format!("\n[Saved image]({image_path})\n\n"));
         }
         other => panic!(
             "expected generated image markdown TextDelta, got {:?}",
