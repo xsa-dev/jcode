@@ -4,6 +4,11 @@
 //! the base -> app-core -> tui spine. The binary's composition root registers
 //! [`AntigravityProvider`] with `jcode_base::provider::external` at startup.
 
+#![deny(unsafe_code)]
+
+mod official;
+pub use official::OfficialAntigravityProvider;
+
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use jcode_base::auth::antigravity as antigravity_auth;
@@ -178,7 +183,7 @@ impl AntigravityProvider {
 
     pub fn new() -> Self {
         let model =
-            std::env::var("JCODE_ANTIGRAVITY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
+            jcode_env::var("JCODE_ANTIGRAVITY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
 
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),

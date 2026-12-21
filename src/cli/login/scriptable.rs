@@ -204,6 +204,7 @@ pub(super) async fn start_scriptable_login(
             )
         }
         LoginProviderTarget::Antigravity => {
+            ensure_antigravity_scriptable_login()?;
             let (verifier, challenge) = auth::oauth::generate_pkce_public();
             let state = auth::oauth::generate_state_public();
             let redirect_uri = auth::antigravity::redirect_uri(auth::antigravity::DEFAULT_PORT);
@@ -378,6 +379,7 @@ pub(super) async fn complete_scriptable_login(
                 .await
         }
         LoginProviderTarget::Antigravity => {
+            ensure_antigravity_scriptable_login()?;
             complete_scriptable_antigravity_login(
                 provider.id,
                 options,
@@ -462,12 +464,9 @@ pub(super) async fn complete_scriptable_claude_login(
         eprintln!("Successfully logged in to Claude!");
         eprintln!(
             "Account '{}' stored at {}",
-            account_label,
+            auth::account_store::masked_account_name(profile_email.as_deref()),
             auth::claude::jcode_path()?.display()
         );
-        if let Some(email) = profile_email {
-            eprintln!("Profile email: {}", email);
-        }
     }
     Ok(LoginFlowOutcome::Completed)
 }
@@ -502,7 +501,10 @@ pub(super) async fn complete_scriptable_openai_device_login(
         },
     )?;
     if !options.json {
-        eprintln!("Successfully logged in to OpenAI (account '{account_label}').");
+        eprintln!(
+            "Successfully logged in to OpenAI (account '{}').",
+            auth::account_store::provider_account_name("openai", &account_label)
+        );
     }
     Ok(LoginFlowOutcome::Completed)
 }
@@ -555,7 +557,7 @@ pub(super) async fn complete_scriptable_openai_login(
     if !options.json {
         eprintln!(
             "Successfully logged in to OpenAI! Account '{}' saved to {}",
-            account_label,
+            auth::account_store::provider_account_name("openai", &account_label),
             credentials_path.display()
         );
     }
@@ -603,6 +605,14 @@ pub(super) async fn complete_scriptable_gemini_login(
         }
     }
     Ok(LoginFlowOutcome::Completed)
+}
+
+fn ensure_antigravity_scriptable_login() -> Result<()> {
+    anyhow::ensure!(
+        !auth::antigravity::use_official_cli(),
+        "With Antigravity ACP, run `jcode login --provider antigravity` or `agy acp --login` interactively."
+    );
+    Ok(())
 }
 
 pub(super) async fn complete_scriptable_antigravity_login(

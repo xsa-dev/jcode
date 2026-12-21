@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use jcode_message_types::{ContentBlock, Message, Role, ToolCall, ToolDefinition};
 use serde::{Deserialize, Serialize};
@@ -412,6 +413,17 @@ pub struct InlineData {
     pub data: String,
 }
 
+// The Gemini video MIME enum uses these container names rather than the
+// aliases typically reported by local file pickers. The bytes are unchanged.
+fn inline_mime_type(media_type: &str) -> &str {
+    match media_type {
+        "video/quicktime" => "video/mov",
+        "video/x-msvideo" => "video/avi",
+        "video/x-ms-wmv" => "video/wmv",
+        other => other,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeminiFunctionCall {
     pub name: String,
@@ -656,6 +668,7 @@ pub fn build_contents_with_signature_policy(
                 block,
                 ContentBlock::Text { .. }
                     | ContentBlock::Image { .. }
+                    | ContentBlock::Video { .. }
                     | ContentBlock::OpenAICompaction { .. }
             )
         })
@@ -770,10 +783,11 @@ pub fn build_contents_with_signature_policy(
                         ..Default::default()
                     });
                 }
-                ContentBlock::Image { media_type, data } => {
+                ContentBlock::Image { media_type, data }
+                | ContentBlock::Video { media_type, data } => {
                     parts.push(GeminiPart {
                         inline_data: Some(InlineData {
-                            mime_type: media_type.clone(),
+                            mime_type: inline_mime_type(media_type).to_string(),
                             data: data.clone(),
                         }),
                         ..Default::default()
@@ -1001,9 +1015,9 @@ pub fn gemini_fallback_models(current_model: &str) -> Vec<&'static str> {
 }
 
 pub fn google_cloud_project_from_env() -> Option<String> {
-    std::env::var("GOOGLE_CLOUD_PROJECT")
+    jcode_env::var("GOOGLE_CLOUD_PROJECT")
         .ok()
-        .or_else(|| std::env::var("GOOGLE_CLOUD_PROJECT_ID").ok())
+        .or_else(|| jcode_env::var("GOOGLE_CLOUD_PROJECT_ID").ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
 }
@@ -1074,6 +1088,19 @@ pub fn is_gemini_model_id(value: &str) -> bool {
         && trimmed
             .bytes()
             .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_'))
+}
+
+/// Gemini chat models accept inline video, unlike dedicated image, speech,
+/// and embedding variants. Prefer explicit catalog modalities when available.
+pub fn model_supports_video_input(model: &str) -> bool {
+    let model = model.trim().trim_start_matches("models/");
+    is_gemini_model_id(model)
+        && !model.split('-').any(|part| {
+            matches!(
+                part,
+                "image" | "banana" | "tts" | "transcribe" | "audio" | "embedding"
+            )
+        })
 }
 
 pub fn client_metadata(project_id: Option<String>) -> ClientMetadata {
@@ -1169,4 +1196,5 @@ pub fn choose_onboard_tier(res: &LoadCodeAssistResponse) -> GeminiUserTier {
 }
 
 #[cfg(test)]
+#[path = "gemini_tests.rs"]
 mod tests;

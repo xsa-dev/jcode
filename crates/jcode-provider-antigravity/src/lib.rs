@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use chrono::{DateTime, Utc};
 use jcode_provider_gemini::CodeAssistGenerateResponse;
 use serde::{Deserialize, Serialize};
@@ -68,7 +69,7 @@ const CATALOG_REFRESH_TTL_HOURS: i64 = 6;
 /// host would fail request construction with an opaque `reqwest` builder
 /// error. See [`is_valid_endpoint_base`].
 pub fn antigravity_endpoint() -> String {
-    std::env::var(ENDPOINT_ENV)
+    jcode_env::var(ENDPOINT_ENV)
         .ok()
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty())
@@ -337,7 +338,7 @@ pub fn normalize_antigravity_version(raw: &str) -> Option<String> {
 }
 
 pub fn antigravity_version() -> String {
-    if let Ok(raw_env) = std::env::var(VERSION_ENV)
+    if let Ok(raw_env) = jcode_env::var(VERSION_ENV)
         && let Some(normalized) = normalize_antigravity_version(&raw_env)
     {
         return normalized;

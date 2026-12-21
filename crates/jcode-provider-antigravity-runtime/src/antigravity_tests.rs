@@ -23,7 +23,7 @@ impl TestEnvGuard {
     pub(super) fn acquire() -> Self {
         let lock = jcode_base::storage::lock_test_env();
         let home = tempfile::TempDir::new().expect("temp JCODE_HOME");
-        let saved = TEST_ENV_VARS.map(|key| (key, std::env::var_os(key)));
+        let saved = TEST_ENV_VARS.map(|key| (key, jcode_env::var_os(key)));
         jcode_base::env::set_var("JCODE_HOME", home.path());
         jcode_base::env::remove_var("JCODE_ANTIGRAVITY_VERSION");
         jcode_base::env::remove_var("JCODE_ANTIGRAVITY_ENDPOINT");
@@ -1059,11 +1059,17 @@ async fn session_id_binds_from_set_session_id_and_falls_back_to_stable_id() {
 
     // The agent's set_session_id binding replaces it verbatim.
     provider.set_session_id("ses_test_affinity");
-    assert_eq!(provider.session_id.read().unwrap().as_str(), "ses_test_affinity");
+    assert_eq!(
+        provider.session_id.read().unwrap().as_str(),
+        "ses_test_affinity"
+    );
 
     // Empty/whitespace bindings are ignored rather than clearing the id.
     provider.set_session_id("   ");
-    assert_eq!(provider.session_id.read().unwrap().as_str(), "ses_test_affinity");
+    assert_eq!(
+        provider.session_id.read().unwrap().as_str(),
+        "ses_test_affinity"
+    );
 
     // complete() emits the bound id as SessionId before the turn streams.
     let mut stream = provider.complete(&[], &[], "hi", None).await.unwrap();
@@ -1217,8 +1223,8 @@ fn antigravity_streams_gemini_thoughts_live_over_sse() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let _guard = jcode_base::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_endpoint = std::env::var_os(jcode_provider_antigravity::ENDPOINT_ENV);
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_endpoint = jcode_env::var_os(jcode_provider_antigravity::ENDPOINT_ENV);
     jcode_base::env::set_var("JCODE_HOME", home.path());
     write_test_antigravity_tokens();
 
@@ -1379,8 +1385,8 @@ fn antigravity_retries_malformed_function_call_after_thought_only_turn() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let _guard = jcode_base::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_endpoint = std::env::var_os(jcode_provider_antigravity::ENDPOINT_ENV);
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_endpoint = jcode_env::var_os(jcode_provider_antigravity::ENDPOINT_ENV);
     jcode_base::env::set_var("JCODE_HOME", home.path());
     write_test_antigravity_tokens();
 

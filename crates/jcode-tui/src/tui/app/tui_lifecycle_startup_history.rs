@@ -34,12 +34,9 @@ impl App {
             self.remote_available_service_tiers = None;
         }
         self.remote_session_id = Some(session_id.to_string());
+        let totals = session.token_usage_totals();
+        self.apply_history_usage(totals.has_history().then_some(totals), None, true, false);
         session.strip_transcript_for_remote_client();
-        // Strip clears transcript vectors but keeps capacity; free buffers.
-        session.messages.shrink_to_fit();
-        session.env_snapshots.shrink_to_fit();
-        session.memory_injections.shrink_to_fit();
-        session.replay_events.shrink_to_fit();
         self.session = session;
         // The full deserialized transcript (raw file + Session structs) was a
         // large transient; return the freed arena pages to the OS now instead

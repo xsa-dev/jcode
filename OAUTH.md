@@ -466,6 +466,11 @@ integration.** Google prohibits using Antigravity credentials outside its
 runtime or repurposing the harness as an inference backend. Existing tokens
 are not migrated or deleted. Installing ACP does not lift an account suspension.
 
+To select the official ACP agent for the whole Jcode session instead of using
+the delegation tool, set `JCODE_ANTIGRAVITY_TRANSPORT=acp` and start Jcode with
+`--provider antigravity`. With that setting, `/login antigravity` and
+`jcode login --provider antigravity` also use `agy`. ACP has its own credentials.
+
 Official documentation:
 - https://antigravity.google/docs/cli/acp/
 - https://antigravity.google/terms
