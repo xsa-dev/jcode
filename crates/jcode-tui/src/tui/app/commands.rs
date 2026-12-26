@@ -3242,7 +3242,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
-    if handle_agents_command(app, trimmed) {
+    if app.handle_a2a_command(trimmed) || handle_agents_command(app, trimmed) {
         return true;
     }
 

@@ -130,6 +130,10 @@ async fn handle_key_with_origin(
         }
     }
 
+    if app.handle_a2a_key(code, modifiers) {
+        return Ok(());
+    }
+
     if let Some(ref picker) = app.inline_interactive_state
         && !picker.preview
     {

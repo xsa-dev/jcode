@@ -2790,6 +2790,10 @@ pub(super) fn handle_modal_key(
         return Ok(true);
     }
 
+    if app.handle_a2a_key(code, modifiers) {
+        return Ok(true);
+    }
+
     if let Some(ref picker) = app.inline_interactive_state
         && !picker.preview
     {

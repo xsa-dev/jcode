@@ -273,6 +273,7 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "/provider-test-coverage",
         "Show live-test evidence for the current provider/model",
     ));
+    lines.push(help_entry("/a2a", "Browse registered remote agents"));
     lines.push(help_entry("/agents", "Configure models for agent roles"));
     lines.push(help_entry(
         "/swarm-prompt",

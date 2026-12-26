@@ -135,6 +135,7 @@ mod update_sim;
 mod usage_reset;
 mod voice_input;
 pub(crate) use state_ui_input_helpers::{registered_command_entries, registered_command_names};
+mod a2a_cards;
 mod binary_watch;
 mod justrust_status;
 mod state_ui_history_marker;
@@ -1662,6 +1663,7 @@ pub struct App {
     // Show a native terminal scrollbar in the side panel.
     side_panel_native_scrollbar: bool,
     // Passive inline UI (informational blocks shown above input).
+    a2a_cards: Option<a2a_cards::Deck>,
     inline_view_state: Option<super::InlineViewState>,
     // Interactive model/provider picker
     inline_interactive_state: Option<super::InlineInteractiveState>,

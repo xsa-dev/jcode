@@ -581,7 +581,8 @@ async fn dispatch_prepared(
             return Ok(());
         }
 
-        if app_mod::commands::handle_agents_command(app, trimmed) {
+        if app.handle_a2a_command(trimmed) || app_mod::commands::handle_agents_command(app, trimmed)
+        {
             return Ok(());
         }
 

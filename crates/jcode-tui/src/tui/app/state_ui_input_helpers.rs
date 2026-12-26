@@ -1390,6 +1390,7 @@ impl App {
                 | "/splitview"
                 | "/split-view"
                 | "/model"
+                | "/a2a"
                 | "/agents"
                 | "/effort"
                 | "/fast"

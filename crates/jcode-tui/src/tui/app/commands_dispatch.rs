@@ -119,6 +119,7 @@ pub(super) fn ssh_unsupported_command(input: &str) -> bool {
             | "/config"
             | "/permissions"
             | "/permission"
+            | "/a2a"
             | "/agents"
             | "/swarm-prompt"
             | "/theme"
