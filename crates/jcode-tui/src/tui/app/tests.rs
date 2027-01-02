@@ -1885,3 +1885,40 @@ mod additional_materialized_provider_messages_share_payload_and_detach_on_edit;
 
 #[path = "tests_turn_finalization.rs"]
 mod turn_finalization;
+
+#[test]
+fn a2a_picker_preserves_draft_through_inspection_escape_and_retarget() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        std::fs::write(crate::storage::jcode_dir().unwrap().join("a2a.json"),
+            r#"{"agents":{"docs":{"endpoint":"https://docs.invalid"},"review":{"endpoint":"https://review.invalid"}}}"#).unwrap();
+        app.input = "界 draft".into();
+        app.cursor_pos = 3;
+        let keys = KeyModifiers::NONE;
+        app.handle_key(KeyCode::F(6), keys).unwrap();
+        assert_eq!(
+            app.inline_view_state.as_ref().unwrap().lines[0],
+            "› docs  Not checked"
+        );
+        app.handle_key(KeyCode::F(6), keys).unwrap();
+        assert!(app.inline_view_state.as_ref().unwrap().lines[0].contains("docs"));
+        app.handle_key(KeyCode::Esc, keys).unwrap();
+        assert_eq!((&*app.input, app.cursor_pos), ("界 draft", 3));
+        for key in [
+            KeyCode::F(6),
+            KeyCode::Enter,
+            KeyCode::F(6),
+            KeyCode::Down,
+            KeyCode::Enter,
+        ] {
+            app.handle_key(key, keys).unwrap();
+        }
+        assert_eq!(app.input, "Send via A2A to agent review: 界 draft");
+        assert_eq!(&app.input[app.cursor_pos..], " draft");
+        assert!(!app.is_processing);
+        app.undo_input_change();
+        assert_eq!(app.input, "Send via A2A to agent docs: 界 draft");
+        assert!(app.handle_a2a_command("/a2a review"));
+        assert!(app.inline_view_state.as_ref().unwrap().lines[0].starts_with("review"));
+    });
+}
