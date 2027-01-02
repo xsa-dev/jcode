@@ -52,7 +52,7 @@ fn draw_inline_view(
 
     let mut content_width = inline_view_display_width(view.title.as_str());
     if let Some(status) = view.status.as_ref() {
-        content_width = content_width.max(inline_view_display_width(status.as_str()) + 2);
+        content_width += inline_view_display_width(status.as_str()) + 2;
     }
     for line in &view.lines {
         content_width = content_width.max(inline_view_display_width(line.as_str()));
@@ -103,5 +103,10 @@ fn draw_inline_view(
         )));
     }
 
+    for line in &mut lines {
+        if line.width() > inner.width as usize {
+            *line = truncate_line_with_ellipsis_to_width(line, inner.width as usize);
+        }
+    }
     frame.render_widget(Paragraph::new(lines), inner);
 }

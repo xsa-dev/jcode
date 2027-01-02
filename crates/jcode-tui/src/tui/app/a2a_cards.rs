@@ -7,20 +7,23 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::oneshot;
 use unicode_width::UnicodeWidthChar;
 
+const PICKER: &str = "A2A · Compare";
 const TITLE: &str = "A2A · Agents";
 
 pub(super) struct Deck {
+    session: String,
+    compact: bool,
     cards: Vec<Card>,
     selected: usize,
 }
 struct Card {
     alias: String,
     state: State,
+    cached: Option<Details>,
 }
 enum State {
-    Registered,
+    Idle,
     Loading(oneshot::Receiver<Details>),
-    Checked(Details),
     Failed,
 }
 
@@ -119,45 +122,100 @@ impl Card {
 }
 
 impl Deck {
-    fn view(&self) -> InlineViewState {
-        let card = &self.cards[self.selected];
-        let (status, extra) = match &card.state {
-            State::Registered => ("○ Not checked".into(), vec!["R · fetch Agent Card".into()]),
-            State::Loading(_) => ("◌ Checking…".into(), vec![]),
-            State::Checked(info) => {
-                let mut lines = info.summary.clone();
-                if !info.skills.is_empty() {
-                    let end = (info.first + 3).min(info.skills.len());
-                    lines.push(format!(
-                        "{}–{}  {}",
-                        info.first + 1,
-                        end,
-                        info.skills[info.first..end].join(", ")
-                    ));
+    fn draft_prefix(&self, input: &str) -> (usize, String) {
+        const PREFIX: &str = "Send via A2A to agent ";
+        // Retarget a previous selection without nesting delegation prompts.
+        let old_len = input
+            .strip_prefix(PREFIX)
+            .and_then(|s| s.split_once(": "))
+            .filter(|(old, _)| self.cards.iter().any(|c| c.alias == *old))
+            .map_or(0, |(_, body)| input.len() - body.len());
+        (
+            old_len,
+            format!("{PREFIX}{}: ", self.cards[self.selected].alias),
+        )
+    }
+
+    fn compact_lines(&self) -> Vec<String> {
+        // Inline views have seven content rows, including the key hints.
+        let start = self
+            .selected
+            .saturating_sub(2)
+            .min(self.cards.len().saturating_sub(6));
+        let mut lines = Vec::new();
+        for (index, card) in self.cards.iter().enumerate().skip(start).take(6) {
+            let marker = if index == self.selected { "›" } else { " " };
+            let status = match card.state {
+                State::Idle if card.cached.is_some() => "",
+                State::Idle => "Not checked",
+                State::Loading(_) => "Checking…",
+                State::Failed => "Unavailable",
+            };
+            let mut row = format!("{marker} {}  {status}", card.alias);
+            if let Some(info) = &card.cached {
+                if !status.is_empty() {
+                    row.push_str(" · cached: ");
                 }
-                (
-                    format!(
-                        "● Checked at {}",
-                        chrono::DateTime::<chrono::Local>::from(info.checked).format("%H:%M:%S")
-                    ),
-                    lines,
-                )
+                if info.skills.is_empty() {
+                    row.push_str("No skills");
+                } else {
+                    row.push_str(&info.skills[..info.skills.len().min(3)].join(", "));
+                    if info.skills.len() > 3 {
+                        row.push_str(" …");
+                    }
+                }
             }
-            State::Failed => (
-                "× Unavailable".into(),
-                vec!["Check endpoint and credentials. R · retry".into()],
+            lines.push(row);
+        }
+        lines.push("↑↓ agent  R refresh  F6 card  Enter draft  Esc".into());
+        lines
+    }
+
+    fn card_lines(&self) -> Vec<String> {
+        let card = &self.cards[self.selected];
+        let status = match (&card.state, &card.cached) {
+            (State::Idle, None) => "○ Not checked".into(),
+            (State::Loading(_), _) => "◌ Checking…".into(),
+            (State::Idle, Some(info)) => format!(
+                "● Checked at {}",
+                chrono::DateTime::<chrono::Local>::from(info.checked).format("%H:%M:%S")
             ),
+            (State::Failed, _) => "× Unavailable".into(),
         };
         let mut lines = vec![format!("{}   {}", card.alias, status)];
-        lines.extend(extra.into_iter().filter(|s| !s.is_empty()));
-        if matches!(&card.state, State::Checked(info) if info.skills.len()>3) {
-            lines.push("Tab · more skills".into());
+        if let Some(info) = &card.cached {
+            if !matches!(card.state, State::Idle) {
+                lines[0].push_str(" · cached");
+            }
+            lines.extend(info.summary.iter().filter(|s| !s.is_empty()).cloned());
+            if !info.skills.is_empty() {
+                let end = (info.first + 3).min(info.skills.len());
+                lines.push(format!(
+                    "{}–{}  {}",
+                    info.first + 1,
+                    end,
+                    info.skills[info.first..end].join(", ")
+                ));
+                if info.skills.len() > 3 {
+                    lines.push("Tab · more skills".into());
+                }
+            }
+        } else if matches!(card.state, State::Failed) {
+            lines.push("Check endpoint and credentials. R · retry".into());
         }
-        lines.push("←→ agent  R refresh  Enter draft  Esc".into());
+        lines.push("←→ agent  R refresh  F6 compare  Enter draft  Esc".into());
+        lines
+    }
+
+    fn view(&self) -> InlineViewState {
         InlineViewState {
-            title: TITLE.into(),
+            title: if self.compact { PICKER } else { TITLE }.into(),
             status: Some(format!("{}/{}", self.selected + 1, self.cards.len())),
-            lines,
+            lines: if self.compact {
+                self.compact_lines()
+            } else {
+                self.card_lines()
+            },
         }
     }
 }
@@ -168,10 +226,15 @@ impl App {
         if words.next() != Some("/a2a") {
             return false;
         }
+        self.open_a2a(words.next(), words.next().is_some(), false);
+        true
+    }
+
+    fn open_a2a(&mut self, alias: Option<&str>, extra: bool, compact: bool) {
         if super::commands_dispatch::ssh_local_action_blocked(self, "A2A") {
-            return true;
+            return;
         }
-        let alias = words.next();
+
         let aliases = match crate::tool::list_a2a_peers() {
             Ok(v) if !v.is_empty() => v,
             result => {
@@ -180,74 +243,124 @@ impl App {
                 } else {
                     "Could not read a2a.json"
                 });
-                return true;
+                return;
             }
         };
         let selected = aliases
             .iter()
             .position(|a| alias.is_none_or(|name| a == name));
-        let Some(selected) = selected.filter(|_| words.next().is_none()) else {
+        let Some(selected) = selected.filter(|_| !extra) else {
             self.set_status_notice("/a2a [alias] · choose a registered agent");
-            return true;
+            return;
         };
+        self.show_a2a(aliases, selected, compact);
+    }
+
+    fn a2a_session(&self) -> &str {
+        self.remote_session_id
+            .as_deref()
+            .unwrap_or(&self.session.id)
+    }
+
+    fn show_a2a(&mut self, aliases: Vec<String>, selected: usize, compact: bool) {
+        let session = self.a2a_session().to_owned();
+        let mut previous = std::collections::HashMap::new();
+        if let Some(deck) = self.a2a_cards.take().filter(|d| d.session == session) {
+            for card in deck.cards {
+                previous.insert(card.alias.clone(), card);
+            }
+        }
         let cards = aliases
             .into_iter()
-            .map(|alias| Card {
-                alias,
-                state: State::Registered,
+            .map(|alias| {
+                previous.remove(&alias).unwrap_or(Card {
+                    alias,
+                    state: State::Idle,
+                    cached: None,
+                })
             })
             .collect();
-        let deck = Deck { cards, selected };
+        let deck = Deck {
+            session,
+            compact,
+            cards,
+            selected,
+        };
         self.inline_interactive_state = None;
         self.inline_view_state = Some(deck.view());
         self.a2a_cards = Some(deck);
-        true
     }
-    fn active_deck(&mut self) -> Option<&mut Deck> {
-        if self
+
+    fn deck_is_active(&mut self) -> bool {
+        let visible = self
             .inline_view_state
             .as_ref()
-            .is_none_or(|v| v.title != TITLE)
-            || self.inline_interactive_state.is_some()
-        {
+            .is_some_and(|v| matches!(v.title.as_str(), TITLE | PICKER));
+        let Some(deck) = &self.a2a_cards else {
+            return false;
+        };
+        if deck.session != self.a2a_session() {
             self.a2a_cards = None;
+            if visible {
+                self.inline_view_state = None;
+            }
+            return false;
         }
-        self.a2a_cards.as_mut()
+        visible && self.inline_interactive_state.is_none()
     }
+
     pub(super) fn poll_a2a_cards(&mut self) -> bool {
-        if self.a2a_cards.is_none() {
+        if !self.deck_is_active() {
             return false;
         }
-        let Some(deck) = self.active_deck() else {
+        let Some(deck) = self.a2a_cards.as_mut() else {
             return false;
         };
-        let card = &mut deck.cards[deck.selected];
-        let State::Loading(rx) = &mut card.state else {
-            return false;
-        };
-        card.state = match rx.try_recv() {
-            Ok(info) => State::Checked(info),
-            Err(oneshot::error::TryRecvError::Empty) => return false,
-            Err(_) => State::Failed,
-        };
-        self.inline_view_state = Some(deck.view());
-        true
+        let mut changed = false;
+        for card in &mut deck.cards {
+            let State::Loading(rx) = &mut card.state else {
+                continue;
+            };
+            card.state = match rx.try_recv() {
+                Ok(info) => {
+                    card.cached = Some(info);
+                    State::Idle
+                }
+                Err(oneshot::error::TryRecvError::Empty) => continue,
+                Err(_) => State::Failed,
+            };
+            changed = true;
+        }
+        if changed {
+            self.inline_view_state = Some(deck.view());
+        }
+        changed
     }
     pub(super) fn handle_a2a_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
-        if self.a2a_cards.is_none()
-            || modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
+        let toggle = code == KeyCode::F(6) && modifiers.is_empty();
+        if self.inline_interactive_state.is_some() {
             return false;
         }
-        let Some(deck) = self.active_deck() else {
+        if !self.deck_is_active() {
+            if toggle {
+                self.open_a2a(None, false, true);
+            }
+            return toggle;
+        }
+        if modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            return code == KeyCode::Enter;
+        }
+        let Some(deck) = self.a2a_cards.as_mut() else {
             return false;
         };
         let count = deck.cards.len();
         match code {
+            KeyCode::F(6) => deck.compact = !deck.compact,
             KeyCode::Left | KeyCode::Up => deck.selected = (deck.selected + count - 1) % count,
             KeyCode::Right | KeyCode::Down => deck.selected = (deck.selected + 1) % count,
+            KeyCode::Tab if deck.compact => deck.compact = false,
             KeyCode::Tab => {
-                if let State::Checked(info) = &mut deck.cards[deck.selected].state {
+                if let Some(info) = &mut deck.cards[deck.selected].cached {
                     info.first = if info.first + 3 < info.skills.len() {
                         info.first + 3
                     } else {
@@ -257,17 +370,15 @@ impl App {
             }
             KeyCode::Char('r' | 'R') => deck.cards[deck.selected].refresh(),
             _ => {
-                let alias = deck.cards[deck.selected].alias.clone();
-                self.a2a_cards = None;
-                self.inline_view_state = None;
                 if code == KeyCode::Enter {
-                    super::input::insert_input_text(
-                        self,
-                        &format!("Send via A2A to agent {alias}: "),
-                    );
-                    return true;
+                    let (old_len, prefix) = deck.draft_prefix(&self.input);
+                    self.remember_input_undo_state();
+                    self.input.replace_range(..old_len, &prefix);
+                    self.cursor_pos = prefix.len() + self.cursor_pos.saturating_sub(old_len);
+                    self.reset_tab_completion();
                 }
-                return code == KeyCode::Esc;
+                self.inline_view_state = None;
+                return matches!(code, KeyCode::Enter | KeyCode::Esc);
             }
         }
         self.inline_view_state = Some(deck.view());
@@ -280,6 +391,40 @@ mod tests {
     use super::*;
     use serde_json::json;
     use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn a2a_compare_tracks_background_results_and_keeps_last_good_skills() {
+        let mut app = super::super::tests::create_test_app();
+        let aliases = || (0..8).map(|i| format!("peer{i}")).collect();
+        app.show_a2a(aliases(), 0, true);
+        let (tx, rx) = oneshot::channel();
+        app.a2a_cards.as_mut().unwrap().cards[0].state = State::Loading(rx);
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        let info = details(&json!({"name":"ignore", "skills":[{"name":"search"},{"name":"cite"},{"name":"index"},{"name":"hidden"}]})).unwrap();
+        assert!(tx.send(info).is_ok());
+        assert!(app.poll_a2a_cards());
+        let rows = &app.inline_view_state.as_ref().unwrap().lines;
+        assert_eq!(rows[0], "  peer0  search, cite, index …");
+        assert_eq!(rows[1], "› peer1  Not checked");
+        let (tx, rx) = oneshot::channel();
+        app.a2a_cards.as_mut().unwrap().cards[0].state = State::Loading(rx);
+        drop(tx);
+        assert!(app.poll_a2a_cards());
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        app.show_a2a(aliases(), 0, true);
+        assert!(
+            app.inline_view_state.as_ref().unwrap().lines[0]
+                .contains("Unavailable · cached: search")
+        );
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        assert!(app.inline_view_state.as_ref().unwrap().lines[5].starts_with("› peer7"));
+        app.remote_session_id = Some("another".into());
+        app.show_a2a(aliases(), 0, true);
+        assert_eq!(
+            app.inline_view_state.as_ref().unwrap().lines[0],
+            "› peer0  Not checked"
+        );
+    }
 
     #[test]
     fn a2a_card_sanitizes_remote_text_and_limits_cell_width() {
@@ -298,15 +443,19 @@ mod tests {
         let mut app = super::super::tests::create_test_app();
         let info = details(&json!({"name":"untrusted", "skills":[{"name":"a"},{"name":"b"},{"name":"c"},{"name":"d"}]})).unwrap();
         let deck = Deck {
+            session: app.a2a_session().into(),
+            compact: false,
             selected: 0,
             cards: vec![
                 Card {
                     alias: "alpha".into(),
-                    state: State::Registered,
+                    cached: None,
+                    state: State::Idle,
                 },
                 Card {
                     alias: "beta".into(),
-                    state: State::Checked(info),
+                    cached: Some(info),
+                    state: State::Idle,
                 },
             ],
         };
@@ -334,9 +483,12 @@ mod tests {
         assert!(!app.handle_a2a_command("/agents"));
         let (tx, rx) = oneshot::channel();
         let deck = Deck {
+            session: app.a2a_session().into(),
+            compact: false,
             selected: 0,
             cards: vec![Card {
                 alias: "offline".into(),
+                cached: None,
                 state: State::Loading(rx),
             }],
         };

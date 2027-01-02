@@ -268,3 +268,22 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
                 && span.style.add_modifier.contains(Modifier::UNDERLINED))
     );
 }
+
+#[test]
+fn a2a_narrow_inline_view_keeps_wide_skills_on_one_row() {
+    let view = crate::tui::InlineViewState {
+        title: "A2A · Compare".into(),
+        status: Some("1/2".into()),
+        lines: vec!["› docs  界界界界界".into(), "  review".into()],
+    };
+    let app = TestState {
+        inline_view_state: Some(view),
+        ..Default::default()
+    };
+    let mut term = Terminal::new(TestBackend::new(15, 5)).unwrap();
+    term.draw(|frame| inline_ui::draw_inline_ui(frame, &app, frame.area()))
+        .unwrap();
+    let buf = term.backend().buffer();
+    assert_eq!(buf[(13, 2)].symbol(), "…");
+    assert_eq!(buf[(3, 3)].symbol(), "r");
+}
